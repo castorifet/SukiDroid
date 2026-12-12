@@ -1,0 +1,7 @@
+# One per line, after the boot options of .github/debug/boot.sh.
+--oslog
+urlfetch,idroid-dns
+--log
+trap,missing
+--only
+urlfetch

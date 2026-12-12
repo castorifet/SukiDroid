@@ -1,0 +1,202 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# A debugging run, on debug/** branches only: the firmware booted on an arm64 Linux runner as
+# the Test workflow's guest job makes it (the IPSW from Apple's servers, `fwprep install`),
+# on the processor, with the options of .github/debug/ikernel.args; ikernel's log and the
+# processes' table are the run's artifact. Nothing of the firmware is kept.
+name: Boot (debug)
+
+on:
+  push:
+    branches: ['debug/**']
+  workflow_dispatch:
+
+concurrency:
+  group: boot-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: 29.0.14206865
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: NDK
+        run: |
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          [ -d "$NDK" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" >/dev/null
+          test -d "$NDK"
+          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+          command -v ninja >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ninja-build; }
+      - name: ikernel
+        run: scripts/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ikernel
+          path: build/android/ikernel
+          if-no-files-found: error
+
+  installer:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - name: idroid-installd
+        run: scripts/build-installer.sh
+      - name: idroid-dns
+        run: scripts/build-dns.sh && cp build/guest-dns/idroid-dns build/guest-installer/idroid-dns
+      - name: mgquery
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -O1 -fobjc-arc \
+            -framework Foundation .github/debug/mgquery.m -o build/guest-installer/mgquery
+          codesign -f -s - build/guest-installer/mgquery
+          xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -O1 .github/debug/gai.c -o build/guest-installer/gai
+          codesign -f -s - build/guest-installer/gai
+          xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -O1 -fobjc-arc \
+            -framework Foundation .github/debug/urlfetch.m -o build/guest-installer/urlfetch
+          codesign -f -s - build/guest-installer/urlfetch
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: |
+            build/guest-installer/idroid-installd
+            build/guest-installer/idroid-dns
+            build/guest-installer/mgquery
+            build/guest-installer/gai
+            build/guest-installer/urlfetch
+          if-no-files-found: error
+
+  boot:
+    needs: [build, installer]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: 23A5260n
+            ipsw: https://updates.cdn-apple.com/2025SummerSeed/fullrestores/082-57811/06987C2E-3271-40E7-A018-9113A9E7BABB/iPhone14,7_26.0_23A5260n_Restore.ipsw
+    env:
+      D: ${{ github.workspace }}/work/local
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+      - uses: actions/download-artifact@v8
+        with:
+          name: ikernel
+          path: build/android
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: build/guest-installer
+      - name: fwprep
+        run: |
+          chmod 755 build/android/ikernel build/guest-installer/idroid-installd
+          scripts/build-fwprep.sh host
+          mkdir -p "$D"; df -h "$D"; nproc; free -g
+      - name: IPSW
+        run: time curl -fsSL --retry 5 --retry-all-errors -C - -o "$D/fw.ipsw" "${{ matrix.ipsw }}"
+      - name: Install the firmware
+        run: |
+          set -o pipefail
+          time build/host/fwprep install -local-ipsw -build ${{ matrix.build }} -firmware "$D/firmware" \
+            -root "$D/root" -ikernel "$PWD/build/android/ikernel" < "$D/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -40
+          rm -f "$D/fw.ipsw"
+      - name: As the app before a boot
+        run: |
+          cp build/guest-installer/idroid-installd "$D/root/usr/libexec/idroid-installd"
+          chmod 755 build/guest-installer/idroid-dns
+          cp build/guest-installer/idroid-dns "$D/root/usr/libexec/idroid-dns"
+          chmod 755 build/guest-installer/gai
+          cp build/guest-installer/gai "$D/root/gai"
+          build/host/fwprep job -root "$D/root"
+          build/host/fwprep data -root "$D/root" -ikernel "$PWD/build/android/ikernel"
+      - name: Jailbreak, as the app does (Sileo)
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/bootstrap.tar.zst" https://apt.procurs.us/bootstraps/iphoneos-arm64/1700/bootstrap-ssh-iphoneos-arm.tar.zst
+          printf 'alpine\n' > "$RUNNER_TEMP/pw"
+          build/host/fwprep jailbreak -root "$D/root" -bootstrap "$RUNNER_TEMP/bootstrap.tar.zst" -password "$RUNNER_TEMP/pw" -packages org.coolstar.sileo 2>&1 | grep -v '^progress' | tail -20
+          build/host/fwprep jailbreak -root "$D/root" -status
+          # Whether a job of /Library/LaunchDaemons starts, as fwprep job keys it.
+          python3 -c "import plistlib,sys; plistlib.dump({'Label': 'dev.idroid.debug.libjob', 'UserName': 'root', 'RunAtLoad': True, 'ProgramArguments': ['/bin/sh', '-c', 'echo started > /private/var/mobile/libjob.txt']}, open(sys.argv[1], 'wb'))" "$D/root/Library/LaunchDaemons/dev.idroid.debug.libjob.plist"
+          build/host/fwprep job -root "$D/root"
+          # HTTP/3 off as fwprep keeps it (the managed global preferences), nothing by hand.
+          for p in "$D/root/private/var/Managed Preferences/mobile/.GlobalPreferences.plist" "$D/root/private/var/mobile/Library/Preferences/.GlobalPreferences.plist"; do python3 -c "import plistlib,sys; print(sys.argv[1][-60:], plistlib.load(open(sys.argv[1],'rb')))" "$p"; done
+          # URLSession as Sileo downloads, as mobile, once the Home Screen is up: a job put
+          # into the cache by hand, keyed as iDroid's own are (those of /Library/LaunchDaemons,
+          # sshd's among them, did not start).
+          chmod 755 build/guest-installer/urlfetch
+          cp build/guest-installer/urlfetch "$D/root/urlfetch"
+          python3 - "$D/root/System/Library/xpc/launchd.plist" <<'PY'
+          import plistlib, sys
+          d = plistlib.load(open(sys.argv[1], "rb"))
+          d["LaunchDaemons"]["/System/Library/LaunchDaemons/dev.idroid.debug.urlfetch.plist"] = {
+              "Label": "dev.idroid.debug.urlfetch", "UserName": "mobile", "RunAtLoad": True,
+              "ProgramArguments": ["/urlfetch",
+                  "https://apt.procurs.us/pool/main/iphoneos-arm64/1700/libkrw/libkrw0-tfp0_1.1.1-2_iphoneos-arm.deb",
+                  "https://repo.chariz.com/Release",
+                  "https://apt.procurs.us/pool/main/iphoneos-arm64/1700/libkrw/libkrw0-tfp0_1.1.1-2_iphoneos-arm.deb",
+                  "https://repo.chariz.com/Release",
+                  "https://apt.procurs.us/pool/main/iphoneos-arm64/1700/libkrw/libkrw0-tfp0_1.1.1-2_iphoneos-arm.deb",
+                  "https://repo.chariz.com/Release"]}
+          print(d["LaunchDaemons"].get("/Library/LaunchDaemons/com.openssh.sshd.plist"))
+          plistlib.dump(d, open(sys.argv[1], "wb"), fmt=plistlib.FMT_BINARY)
+          PY
+          ls -l "$D/root/bin/sh" "$D/root/usr/libexec/idroid-jbinit" || true
+          file -L "$D/root/bin/sh" || true
+          python3 -c "import plistlib,sys; d=plistlib.load(open(sys.argv[1],'rb'))['LaunchDaemons']; [print(k, d[k].get('Label'), d[k].get('ProgramArguments')) for k in d if 'idroid' in str(d[k].get('Label','')) or 'LaunchDaemons' in k]" "$D/root/System/Library/xpc/launchd.plist"
+      - name: MobileGestalt's fuse state
+        run: |
+          chmod 755 build/guest-installer/mgquery
+          cp build/guest-installer/mgquery "$D/root/mgquery"
+          timeout 120 build/android/ikernel --root "$D/root" --panel-port 0 /mgquery 2>&1 | grep -E 'mgquery|mglog' || true
+          rm -f "$D/root/mgquery"
+      - name: Boot
+        env:
+          ONE_BOOT: '1'
+          BOOT_SECONDS: '720'
+          KEEP_SECONDS: '300'
+          GAI: 'apt.procurs.us github.com nowhere.invalid'
+        run: .github/debug/boot.sh "$D" "$RUNNER_TEMP/out-${{ matrix.build }}"
+      - name: The jailbreak at the boot
+        if: always()
+        run: |
+          cat "$D/root/private/var/idroid/jailbreak/jbinit.log" 2>&1 | tail -60 || true
+          ls -la "$D/root/private/var/idroid/jailbreak" || true
+          ls "$D/root/Applications" | grep -i sileo || echo "no Sileo in /Applications"
+          ls -la "$D/root/private/var/run/" | grep -i mdns || echo "no mDNSResponder socket"
+          echo "=== urlfetch"; cat "$D/root/private/var/mobile/urlfetch.txt" || echo "no urlfetch.txt"
+          echo "=== QUIC: connectx refused $(zcat -f "$RUNNER_TEMP/out-${{ matrix.build }}/boot.log"* | grep -a 'urlfetch\[' | grep -c 'connectx failed (fd'), path errors $(zcat -f "$RUNNER_TEMP/out-${{ matrix.build }}/boot.log"* | grep -a 'urlfetch\[' | grep -cE 'if_indextoname failed|no alternatives were found')"
+          echo "=== libjob"; cat "$D/root/private/var/mobile/libjob.txt" || echo "no libjob.txt"
+          zcat -f "$RUNNER_TEMP/out-${{ matrix.build }}/boot.log"* 2>/dev/null | grep -naE 'sshd|libjob' | head -20 || true
+          zcat -f "$RUNNER_TEMP/out-${{ matrix.build }}/boot.log"* 2>/dev/null | grep -naE 'urlfetch' | grep -viE 'nw_path|boringssl_context_log' | head -150 || true
+          cat "$RUNNER_TEMP/out-${{ matrix.build }}/gai.txt" 2>&1 | grep -aE 'gai:|dyld|error' | head -20 || true
+          zcat -f "$RUNNER_TEMP/out-${{ matrix.build }}/boot.log"* 2>/dev/null | grep -naE 'idroid-dns' | head -10 || true
+          zcat -f "$RUNNER_TEMP/out-${{ matrix.build }}/boot.log"* 2>/dev/null | grep -naE 'jbinit|dev\.idroid\.jailbreak|/bin/sh|/bin/dash|/bin/bash|prep_bootstrap|apt-get|dpkg' | head -40 || true
+      - name: Pack
+        if: always()
+        run: |
+          O="$RUNNER_TEMP/out-${{ matrix.build }}"
+          for d in mobile root; do
+            C="$D/root/private/var/$d/Library/Logs/CrashReporter"
+            [ -d "$C" ] || continue
+            mkdir -p "$O/crash/$d"
+            ls -t "$C" | head -40 | while read -r f; do if [ -f "$C/$f" ]; then cp "$C/$f" "$O/crash/$d/" || true; fi; done
+          done
+          gzip -9 "$O/boot.log" "$O/boot1.log" || true; ls -lR "$O" | head -80 || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: boot-${{ matrix.build }}
+          path: ${{ runner.temp }}/out-${{ matrix.build }}

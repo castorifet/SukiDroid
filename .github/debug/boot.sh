@@ -1,0 +1,98 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Boots the root in $D on this arm64 Linux machine, on the processor (no GPU host), twice:
+# the second boot on the Data volume the first one left, as a phone's later boots are. Each
+# runs for at most BOOT_SECONDS, watching for the Home Screen (idroid-installd's home-ready),
+# then logs where the threads of the processes a boot waits on stand (kDumpSignal), and ends
+# the system. The first boot's log is boot1.log, the second's boot.log, all in $OUT.
+set -u
+D=$1
+OUT=$2
+BOOT_SECONDS=${BOOT_SECONDS:-600}
+mkdir -p "$OUT"
+ARGS=$(grep -v '^#' .github/debug/ikernel.args 2>/dev/null | tr '\n' ' ')
+IK=$PWD/build/android/ikernel
+
+guests() {
+  for p in /proc/[0-9]*; do
+    case "$(readlink "$p/exe" 2>/dev/null)" in
+      "$IK"*) echo "${p#/proc/}" ;;
+    esac
+  done
+}
+table() {
+  for p in $(guests); do
+    s=$(cat /proc/$p/stat 2>/dev/null) || continue
+    rest=${s##*) }
+    set -- $rest
+    printf '%7s %s cpu %6s thr %3s %s\n' "$p" "$1" "$(( ${12} + ${13} ))" "${18}" "$(cat /proc/$p/comm 2>/dev/null)"
+  done | sort -k4 -n -r
+}
+
+# boot LOG PS HOME: one boot, its log in $OUT/LOG, the process table in $OUT/PS, the second
+# it saw the Home Screen in $OUT/HOME.
+boot() {
+  log=$OUT/$1
+  rm -f "$D/root/private/var/idroid/home-ready"
+  echo "ikernel $ARGS"
+  # shellcheck disable=SC2086
+  "$IK" --root "$D/root" --panel-port 0 --guest-env CA_DISABLE_ASYNCHRONOUS=1 $ARGS /sbin/launchd \
+    > "$log" 2>&1 < /dev/null &
+  start=$(date +%s)
+  home=
+  n=0
+  while :; do
+    sleep 5
+    now=$(( $(date +%s) - start ))
+    if [ -z "$home" ] && [ -e "$D/root/private/var/idroid/home-ready" ]; then
+      home=$now
+      echo "the Home Screen is up at $now s"
+      echo "$now" > "$OUT/$3"
+      if [ -n "${GAI:-}" ]; then
+        # getaddrinfo in a program of its own beside the booted system (its own arena), through
+        # the booted system's mDNSResponder socket.
+        sleep 20
+        # shellcheck disable=SC2086
+        timeout 90 "$IK" --root "$D/root" --scratch "$OUT/scratch" --panel-port 0 /gai $GAI > "$OUT/gai.txt" 2>&1 || true
+        grep -a 'gai:' "$OUT/gai.txt" || tail -5 "$OUT/gai.txt"
+      fi
+    fi
+    n=$((n + 1))
+    if [ $((n % 12)) = 0 ]; then
+      { echo "== $now s"; table; } >> "$OUT/$2"
+      echo "$now s: $(guests | wc -l) processes, log $(wc -c < "$log") bytes"
+    fi
+    [ -n "$home" ] && [ $((now - home)) -ge "${KEEP_SECONDS:-30}" ] && break
+    [ "$now" -ge "$BOOT_SECONDS" ] && break
+  done
+  { echo "== end, $(( $(date +%s) - start )) s"; table; } >> "$OUT/$2"
+  [ -n "$home" ] || echo "no Home Screen in $BOOT_SECONDS s"
+
+  # Where the threads of every process stand, one process at a time (kDumpSignal sends it on
+  # to each thread 20 ms apart).
+  echo "=== thread dumps" >> "$log"
+  for p in $(guests); do
+    c=$(cat /proc/$p/comm 2>/dev/null) || continue
+    t=$(ls /proc/$p/task 2>/dev/null | wc -l)
+    echo "=== $c ($p)" >> "$log"
+    kill -PWR "$p" 2>/dev/null
+    sleep "$(awk -v t="$t" 'BEGIN { printf "%.2f", 0.4 + t * 0.03 }')"
+  done
+  sleep 2
+  for p in $(guests); do kill -9 "$p" 2>/dev/null; done
+  sleep 3
+  grep -c . "$log"
+}
+
+if [ "${ONE_BOOT:-}" ]; then
+  boot boot.log ps.txt home-ready
+  exit 0
+fi
+echo "== first boot"
+boot boot1.log ps1.txt home-ready1
+# As the app before each boot.
+build/host/fwprep job -root "$D/root"
+build/host/fwprep data -root "$D/root" -ikernel "$IK"
+echo "== second boot"
+boot boot.log ps.txt home-ready
