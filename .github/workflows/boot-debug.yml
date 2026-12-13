@@ -143,6 +143,13 @@ jobs:
           time build/host/fwprep install -local-ipsw -device ${{ matrix.device }} -build ${{ matrix.build }} -firmware "$D/firmware" \
             -root "$D/root" -ikernel "$PWD/build/android/ikernel" < "$D/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -40
           rm -f "$D/fw.ipsw"
+      - name: GiOS's default wallpaper, a universal one (a trial)
+        run: |
+          W="$D/root/Library/Wallpaper"
+          ls -la "$W"
+          rm -f "$W/DefaultWallpapers~iphone.plist"
+          python3 -c "import plistlib,sys; plistlib.dump({'default': {'wallpaperIdentifier': 5010, 'collectionIdentifier': 'D4894D14-DB0F-4D04-AB02-07C39C5E5466'}}, open(sys.argv[1], 'wb'))" "$W/DefaultWallpapers~iphone.plist"
+          python3 -c "import plistlib,sys; print(plistlib.load(open(sys.argv[1],'rb')))" "$W/Collections/Bokeh.wallpaperCollection/WallpaperCollection.plist"
       - name: As the app before a boot
         run: |
           cp build/guest-installer/idroid-installd "$D/root/usr/libexec/idroid-installd"
@@ -153,7 +160,6 @@ jobs:
           build/host/fwprep job -root "$D/root"
           build/host/fwprep data -root "$D/root" -ikernel "$PWD/build/android/ikernel"
       - name: Two IPA jobs, as the app leaves them (an unsigned app, then its update)
-        if: false  # GiOS's boot first
         run: |
           INBOX="$D/root/private/var/mobile/Media/iDroidInbox" JOBS="$D/root/private/var/idroid/install-jobs"
           mkdir -p "$INBOX" "$JOBS"
@@ -166,7 +172,6 @@ jobs:
           done
           ls -la "$INBOX" "$JOBS"
       - name: Jailbreak, as the app does (Sileo)
-        if: false  # GiOS's boot first
         run: |
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/bootstrap.tar.zst" https://apt.procurs.us/bootstraps/iphoneos-arm64/1700/bootstrap-ssh-iphoneos-arm.tar.zst
           printf 'alpine\n' > "$RUNNER_TEMP/pw"
