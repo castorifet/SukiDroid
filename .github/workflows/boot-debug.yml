@@ -17,6 +17,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read  # the installer an earlier run built, where no Mac runs this one
 
 env:
   NDK_VERSION: 29.0.14206865
@@ -43,6 +44,7 @@ jobs:
           if-no-files-found: error
 
   installer:
+    if: false  # no Mac runner: the boot takes an earlier run's (below)
     runs-on: xcode-27
     timeout-minutes: 20
     env:
@@ -98,7 +100,7 @@ jobs:
           if-no-files-found: error
 
   boot:
-    needs: [build, installer]
+    needs: [build]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 100
     strategy:
@@ -125,6 +127,9 @@ jobs:
         with:
           name: installer
           path: build/guest-installer
+          # The installer run 49140631560 built (its idroid-installd is this main's).
+          run-id: 49140631560
+          github-token: ${{ github.token }}
       - name: fwprep
         run: |
           chmod 755 build/android/ikernel build/guest-installer/idroid-installd
