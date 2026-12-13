@@ -60,7 +60,7 @@ boot() {
   rm -f "$D/root/private/var/idroid/home-ready"
   echo "ikernel $ARGS"
   # shellcheck disable=SC2086
-  "$IK" --root "$D/root" --panel-port 0 --guest-env CA_DISABLE_ASYNCHRONOUS=1 $ARGS /sbin/launchd \
+  "$IK" --root "$D/root" --panel-port 27042 --guest-env CA_DISABLE_ASYNCHRONOUS=1 $ARGS /sbin/launchd \
     > "$log" 2>&1 < /dev/null &
   start=$(date +%s)
   sampler &
@@ -82,6 +82,15 @@ boot() {
         timeout 90 "$IK" --root "$D/root" --scratch "$OUT/scratch" --panel-port 0 /gai $GAI > "$OUT/gai.txt" 2>&1 || true
         grep -a 'gai:' "$OUT/gai.txt" || tail -5 "$OUT/gai.txt"
       fi
+    fi
+    # The screen: the lock screen, then swiped up, 40 s after the Home Screen; again later.
+    if [ -n "$home" ] && [ -z "${shot1:-}" ] && [ $((now - home)) -ge 40 ]; then
+      shot1=1
+      timeout 90 python3 tools/panel.py wake shot "$OUT/lock.png" swipe 0.5 0.97 0.5 0.35 0.4 shot "$OUT/home.png" || true
+    fi
+    if [ -n "$home" ] && [ -z "${shot2:-}" ] && [ $((now - home)) -ge 200 ]; then
+      shot2=1
+      timeout 90 python3 tools/panel.py shot "$OUT/later.png" || true
     fi
     n=$((n + 1))
     if [ $((n % 12)) = 0 ]; then
