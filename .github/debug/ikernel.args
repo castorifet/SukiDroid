@@ -1,0 +1,5 @@
+# One per line, after the boot options of .github/debug/boot.sh.
+--oslog
+SpringBoard,backboardd,lockdownd,mobileactivationd,PosterBoard,idroid-installd,launchd
+--log
+missing
