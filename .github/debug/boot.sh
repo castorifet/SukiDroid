@@ -86,7 +86,10 @@ boot() {
     # The screen: the lock screen, then swiped up, 40 s after the Home Screen; again later.
     if [ -n "$home" ] && [ -z "${shot1:-}" ] && [ $((now - home)) -ge 40 ]; then
       shot1=1
-      timeout 90 python3 tools/panel.py wake shot "$OUT/lock.png" swipe 0.5 0.97 0.5 0.35 0.4 shot "$OUT/home.png" || true
+      timeout 120 python3 tools/panel.py wake shot "$OUT/lock.png" \
+        swipe 0.5 0.995 0.5 0.4 0.25 shot "$OUT/home.png" \
+        swipe 0.5 0.999 0.5 0.3 0.8 shot "$OUT/home2.png" \
+        key home shot "$OUT/home3.png" || true
     fi
     if [ -n "$home" ] && [ -z "${shot2:-}" ] && [ $((now - home)) -ge 200 ]; then
       shot2=1
