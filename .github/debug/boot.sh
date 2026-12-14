@@ -89,7 +89,10 @@ boot() {
       timeout 120 python3 tools/panel.py wake shot "$OUT/lock.png" \
         swipe 0.5 0.995 0.5 0.4 0.25 shot "$OUT/home.png" \
         swipe 0.5 0.999 0.5 0.3 0.8 shot "$OUT/home2.png" \
-        tap 0.5 0.5 shot "$OUT/home3.png" || true
+        tap 0.5 0.5 shot "$OUT/home3.png" \
+        key power sleep 2 wake sleep 1 swipe 0.5 0.45 0.5 0.45 1.6 sleep 3 shot "$OUT/edit.png" \
+        tap 0.84 0.905 sleep 4 shot "$OUT/gallery.png" \
+        swipe 0.5 0.7 0.5 0.35 0.4 sleep 2 shot "$OUT/gallery2.png" || true
     fi
     if [ -n "$home" ] && [ -z "${shot2:-}" ] && [ $((now - home)) -ge 200 ]; then
       shot2=1

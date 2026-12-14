@@ -1,13 +1,7 @@
 # One per line, after the boot options of .github/debug/boot.sh.
 --oslog
-SpringBoard,backboardd,PosterBoard,locationd,CollectionsPoster,launchd
+SpringBoard,backboardd,PosterBoard,locationd,CollectionsPoster,launchd,duetexpertd
 --log
 missing,frames
 --refresh
 120
---probe-after
-0
---probe
-1898c9b44:20:0:6d30
---probe
-1898c9bb8:20:19:248
