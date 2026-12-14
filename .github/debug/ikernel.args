@@ -3,3 +3,7 @@
 SpringBoard,backboardd,PosterBoard,locationd,CollectionsPoster,launchd
 --log
 missing
+--refresh
+120
+--probe
+1898c9bc8:40:19:6d30
