@@ -143,13 +143,6 @@ jobs:
           time build/host/fwprep install -local-ipsw -device ${{ matrix.device }} -build ${{ matrix.build }} -firmware "$D/firmware" \
             -root "$D/root" -ikernel "$PWD/build/android/ikernel" < "$D/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -40
           rm -f "$D/fw.ipsw"
-      - name: GiOS's default wallpaper, a universal one (a trial)
-        run: |
-          W="$D/root/Library/Wallpaper"
-          ls -la "$W"
-          rm -f "$W/DefaultWallpapers~iphone.plist"
-          python3 -c "import plistlib,sys; plistlib.dump({'default': {'wallpaperIdentifier': 5010, 'collectionIdentifier': 'D4894D14-DB0F-4D04-AB02-07C39C5E5466'}}, open(sys.argv[1], 'wb'))" "$W/DefaultWallpapers~iphone.plist"
-          python3 -c "import plistlib,sys; print(plistlib.load(open(sys.argv[1],'rb')))" "$W/Collections/Bokeh.wallpaperCollection/WallpaperCollection.plist"
       - name: As the app before a boot
         run: |
           cp build/guest-installer/idroid-installd "$D/root/usr/libexec/idroid-installd"
@@ -209,6 +202,24 @@ jobs:
           ls -l "$D/root/bin/sh" "$D/root/usr/libexec/idroid-jbinit" || true
           file -L "$D/root/bin/sh" || true
           python3 -c "import plistlib,sys; d=plistlib.load(open(sys.argv[1],'rb'))['LaunchDaemons']; [print(k, d[k].get('Label'), d[k].get('ProgramArguments')) for k in d if 'idroid' in str(d[k].get('Label','')) or 'LaunchDaemons' in k]" "$D/root/System/Library/xpc/launchd.plist"
+      - name: GiOS's Metal device, from the Adreno 840's record (the iOS 17 bundle)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/apk" "$RUNNER_TEMP/guest"
+          gh run download 49202810289 --repo "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/apk"
+          gh run download 49202810316 --repo "$GITHUB_REPOSITORY" -n guest -D "$RUNNER_TEMP/guest"
+          APK=$(find "$RUNNER_TEMP/apk" -name '*.apk' | head -1); echo "$APK"
+          unzip -o -q "$APK" 'assets/gpu-ios17/*' -d "$RUNNER_TEMP/apk/x"
+          E="$D/root/System/Library/Extensions"; mkdir -p "$E"; rm -rf "$E/reims-graphics.bundle"
+          cp -R "$RUNNER_TEMP/apk/x/assets/gpu-ios17/reims-graphics.bundle" "$E/"
+          ls -la "$E/reims-graphics.bundle"
+          M=$(find "$RUNNER_TEMP/guest" -name metaldev | head -1); cp "$M" "$D/root/metaldev"; chmod 755 "$D/root/metaldev"
+          cat "$D/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/idroid-restore" || echo "no idroid-restore"
+          timeout 120 build/android/ikernel --root "$D/root" --panel-port 0 /metaldev 2>&1 | grep -aE 'metaldev|restored|Metal' | head -10 || true
+          timeout 120 build/android/ikernel --root "$D/root" --panel-port 0 --gpu-record gpu/record/adreno840.igdv /metaldev > "$RUNNER_TEMP/metaldev.log" 2>&1 || true
+          grep -aE 'metaldev|restored|reims|Rgfx|dyld|Symbol|Library not loaded|error' "$RUNNER_TEMP/metaldev.log" | head -40
+          rm -f "$D/root/metaldev"
       - name: MobileGestalt's fuse state
         run: |
           chmod 755 build/guest-installer/mgquery
