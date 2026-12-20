@@ -508,5 +508,5 @@
     <string name="jailbreak_ssh">SSH (experimental): Procursus\'s sshd listens on port 2222, as root or mobile with the terminal password.</string>
     <string name="jailbreak_warning">Experimental. Procursus\'s packages are built for real iPhones (iOS 14 and later) and not every one runs on SukiDroid. Packages are other people\'s software, under their own licenses.</string>
     <string name="settings_suki">SukiDroid</string>
-    <string name="settings_suki_detail">Liquid Glass, the rootful jailbreak and GiOS's iPhone</string>
+    <string name="settings_suki_detail">Liquid Glass, the rootful jailbreak and GiOS\'s iPhone</string>
 </resources>
