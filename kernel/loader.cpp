@@ -1081,13 +1081,16 @@ static bool read_macho_header(int fd, const char* guest_path, uint64_t& base, ui
       int best = 0;
       // The slice XNU would run (grade_arm64): versioned arm64e above arm64 v8 above arm64
       // all, and unversioned arm64e ("arm64e.old", NewTerm's Cephei) not at all, which XNU
-      // runs as arm64 (its dyld then takes each library's arm64 slice).
+      // runs as arm64 (its dyld then takes each library's arm64 slice). A universal Mac
+      // binary's arm64e, of any ABI version, above its first arm64.
+      const bool mac = identity::mac();
       const uint64_t file_size = limit;
       for (uint32_t i = 0; i < n; ++i) {
         if (pread(fd, arch.data(), entsize, 8 + static_cast<off_t>(i) * entsize) !=
             static_cast<ssize_t>(entsize))
           break;
-        const int g = grade_arm64(be32(arch.data()), be32(arch.data() + 4));
+        const int g = mac ? (be32(arch.data()) != 0x0100000C ? 0 : (be32(arch.data() + 4) & 0x00ffffff) == 2 ? 2 : 1)
+                          : grade_arm64(be32(arch.data()), be32(arch.data() + 4));
         if (g <= best) continue;
         uint64_t off = wide ? be64(arch.data() + 8) : be32(arch.data() + 8);
         uint64_t size = wide ? be64(arch.data() + 16) : be32(arch.data() + 12);
