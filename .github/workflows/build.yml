@@ -145,11 +145,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # all of the history and its tags: the app's version (scripts/build-apk.sh)
-      # A fork's clone may lack the tags the version is counted from: take iDroid's.
+      # The fork has only the tags it has made, not iDroid's later ones (v0.11.0): take iDroid's,
+      # so that the version counts from the release the fork is based on.
       - name: Tags
         run: |
-          git describe --tags --match 'v[0-9]*' >/dev/null 2>&1 ||
-            git fetch --no-tags https://github.com/tiann/iDroid.git '+refs/tags/v*:refs/tags/v*' || true
+          git fetch --no-tags https://github.com/tiann/iDroid.git '+refs/tags/v*:refs/tags/v*' || true
           echo "version: $(git describe --tags --match 'v[0-9]*' 2>/dev/null || echo none)"
 
       - name: Toolchains
