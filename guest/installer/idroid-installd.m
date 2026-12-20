@@ -1729,7 +1729,7 @@ int main(int argc, char **argv) {
         for (ssize_t i = 0; i < n; ++i) @autoreleasepool {
           if (buf[i] == 'U') {
             if (!removeHelper(@"dev.idroid.install", @"Install.app"))
-              alert(@"iDroid", @"Could not uninstall the assistant.");
+              alert(@"SukiDroid", @"Could not uninstall the assistant.");
           } else if (buf[i] == 'C') {
             openClipboard([NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace]);
           } else if (buf[i] == 'c') {

@@ -142,27 +142,27 @@
     <!-- Installing an IPA file shared to SukiDroid or opened with it (InstallActivity, Installer). -->
     <string name="ipa_pick">Install IPA</string>
     <string name="ipa_pick_detail">Choose a local .ipa or .tipa file to install in %1$s</string>
-    <string name="share_install">iDroid Assistant</string>
+    <string name="share_install">SukiDroid Assistant</string>
     <string name="folder_title">Shared Android folder</string>
-    <string name="folder_detail">Choose a folder for read-only access by iOS apps, then connect in iDroid Assistant. Downloaded copies stay in iOS.</string>
+    <string name="folder_detail">Choose a folder for read-only access by iOS apps, then connect in SukiDroid Assistant. Downloaded copies stay in iOS.</string>
     <string name="folder_selected">Sharing %1$s. Downloaded copies stay in iOS when sharing stops.</string>
     <string name="folder_choose">Choose folder</string>
     <string name="folder_stop">Stop sharing</string>
-    <string name="folder_ready">Folder approved. Connect in iDroid Assistant in iOS.</string>
+    <string name="folder_ready">Folder approved. Connect in SukiDroid Assistant in iOS.</string>
     <string name="folder_failed">Cannot retain read access to this folder</string>
     <string name="share_detail">Manage the iOS app for shared IPA and TIPA files and clipboard transfers</string>
     <string name="share_detail_pad">Manage the iPad app for installing shared IPA and TIPA files</string>
-    <string name="helper_install_pad">Install iDroid Assistant to open shared IPA and TIPA files on iPad?</string>
-    <string name="helper_remove_pad">Uninstall iDroid Assistant and its iPad share extension?</string>
-    <string name="helper_unavailable">This build does not include iDroid Assistant.</string>
-    <string name="helper_install_confirm">Install iDroid Assistant in iOS? It replaces SukiDroid Clip.</string>
-    <string name="helper_remove_confirm">Uninstall iDroid Assistant? This removes clipboard transfers and the iOS share extension.</string>
+    <string name="helper_install_pad">Install SukiDroid Assistant to open shared IPA and TIPA files on iPad?</string>
+    <string name="helper_remove_pad">Uninstall SukiDroid Assistant and its iPad share extension?</string>
+    <string name="helper_unavailable">This build does not include SukiDroid Assistant.</string>
+    <string name="helper_install_confirm">Install SukiDroid Assistant in iOS? It replaces SukiDroid Clip.</string>
+    <string name="helper_remove_confirm">Uninstall SukiDroid Assistant? This removes clipboard transfers and the iOS share extension.</string>
     <string name="helper_install">Install</string>
     <string name="helper_update">Update assistant</string>
     <string name="helper_remove">Uninstall</string>
     <string name="helper_offline">Start iOS before uninstalling the assistant</string>
     <string name="share_pending">Installing in iOS. Wait for the SukiDroid icon.</string>
-    <string name="share_failed">Cannot load iDroid Assistant</string>
+    <string name="share_failed">Cannot load SukiDroid Assistant</string>
     <string name="ipa_no_picker">No file picker available.</string>
     <string name="ipa_invalid_selection">Cannot read the selection. Choose a local IPA file.</string>
     <string name="ipa_target">Install in iOS</string>
@@ -412,7 +412,7 @@
     <string name="app_name" translatable="false">SukiDroid</string>
     <string name="device_memory_ok">%1$s</string>
     <string name="settings_about">About</string>
-    <string name="about_upstream">Based on SukiDroid</string>
+    <string name="about_upstream">Based on iDroid</string>
     <string name="settings_ios">iOS</string>
     <string name="settings_display">Display</string>
     <string name="settings_solarium">Liquid Glass (Solarium)</string>

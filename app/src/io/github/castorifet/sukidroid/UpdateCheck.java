@@ -205,7 +205,7 @@ final class UpdateCheck {
 
     /** A release of a tag as the site gives it: the APK by the name the workflow gives it, in the browser as before. */
     private static Release release(String version, String notes, String tag, boolean beta, String current) {
-        return new Release(version, "iDroid " + version, notes, UpdateSite.asset(tag), UpdateSite.page(tag), beta);
+        return new Release(version, "SukiDroid " + version, notes, UpdateSite.asset(tag), UpdateSite.page(tag), beta);
     }
 
     /** Whether the address has the file (a HEAD, not the file). */
@@ -318,7 +318,7 @@ final class UpdateCheck {
         HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
         h.setConnectTimeout(10_000);
         h.setReadTimeout(15_000);
-        h.setRequestProperty("User-Agent", "iDroid/" + current);  // github.com answers 403 to a request without one
+        h.setRequestProperty("User-Agent", "SukiDroid/" + current);  // github.com answers 403 to a request without one
         return h;
     }
 
@@ -426,14 +426,14 @@ final class UpdateCheck {
 
     /**
      * A release: "latest", or "tags/NAME". A beta build's version is the last word of the
-     * release's name ("iDroid beta 0.3-2-gabc1234"), its tag being always the same.
+     * release's name ("SukiDroid beta 0.3-2-gabc1234"), its tag being always the same.
      */
     private static Release fetch(String which, boolean beta, String current, boolean chinese) throws Exception {
         HttpURLConnection h = (HttpURLConnection) new URL(API + which).openConnection();
         h.setConnectTimeout(10_000);
         h.setReadTimeout(15_000);
         h.setRequestProperty("Accept", "application/vnd.github+json");
-        h.setRequestProperty("User-Agent", "iDroid/" + current);
+        h.setRequestProperty("User-Agent", "SukiDroid/" + current);
         try {
             int code = h.getResponseCode();
             if ((code == 403 || code == 429) && "0".equals(h.getHeaderField("X-RateLimit-Remaining"))) throw new Limited();

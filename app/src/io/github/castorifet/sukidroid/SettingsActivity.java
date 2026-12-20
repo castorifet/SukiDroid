@@ -1350,7 +1350,7 @@ public final class SettingsActivity extends Activity {
                 .setNegativeButton(android.R.string.cancel, (dialog, which) -> cancelled.set(true))
                 .show();
         java.io.File fwprep = new java.io.File(getApplicationInfo().nativeLibraryDir, "libfwprep.so");
-        String agent = "iDroid/" + UpdateCheck.currentVersion(this);
+        String agent = "SukiDroid/" + UpdateCheck.currentVersion(this);
         new Thread(() -> {
             String error = null;
             try {
@@ -2969,7 +2969,7 @@ public final class SettingsActivity extends Activity {
         ImageView icon = new ImageView(this);
         icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
         head.addView(icon, new LinearLayout.LayoutParams(dp(88), dp(88)));
-        TextView name = label(head, "iDroid", 24, WHITE);
+        TextView name = label(head, getString(R.string.app_name), 24, WHITE);
         name.setTypeface(Typeface.DEFAULT_BOLD);
         name.setPadding(0, dp(10), 0, 0);
         name.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -2987,7 +2987,7 @@ public final class SettingsActivity extends Activity {
         ui.footer(g, getString(R.string.settings_beta_note));
         paragraph(getString(R.string.about_body));
         g = group(null);
-        row(g, getString(R.string.about_site), "idroid.run", v -> UpdateCheck.open(this, SITE));
+        row(g, getString(R.string.about_upstream), "idroid.run", v -> UpdateCheck.open(this, SITE));
         row(g, getString(R.string.about_source), "github.com/" + UpdateCheck.REPO, v -> UpdateCheck.open(this, SOURCE));
         row(g, getString(R.string.about_releases), null, v -> UpdateCheck.open(this, SOURCE + "/releases"));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
@@ -3188,7 +3188,7 @@ public final class SettingsActivity extends Activity {
     /** This device and app, as a Markdown list: the logs' device.txt. */
     static String device(android.content.Context c) {
         StringBuilder s = new StringBuilder();
-        s.append("- iDroid: ").append(UpdateCheck.currentVersion(c)).append('\n');
+        s.append("- SukiDroid: ").append(UpdateCheck.currentVersion(c)).append('\n');
         s.append("- Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
                 .append(" (").append(Build.DEVICE).append(")\n");
         if (Build.VERSION.SDK_INT >= 31) s.append("- SoC: ").append(Build.SOC_MANUFACTURER).append(' ').append(Build.SOC_MODEL).append('\n');

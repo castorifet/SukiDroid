@@ -423,7 +423,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioObjectPropertyBaseClass: PUT(AudioClassID, kAudioObjectClassID);
         case kAudioObjectPropertyClass: PUT(AudioClassID, kAudioPlugInClassID);
         case kAudioObjectPropertyOwner: PUT(AudioObjectID, kAudioObjectUnknown);
-        case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR("iDroid"));
+        case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR("SukiDroid"));
         case kAudioObjectPropertyOwnedObjects:
         case kAudioPlugInPropertyDeviceList:
           return put_array(kDevices, count, sizeof(AudioObjectID), inSize, outSize, out);
@@ -466,11 +466,11 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioObjectPropertyClass: PUT(AudioClassID, kAudioDeviceClassID);
         case kAudioObjectPropertyOwner: PUT(AudioObjectID, kObjPlugIn);
 #if IDROID_AUDIO_MAC
-        case kAudioObjectPropertyName: PUT(CFStringRef, CFSTR("iDroid Speakers"));
+        case kAudioObjectPropertyName: PUT(CFStringRef, CFSTR("SukiDroid Speakers"));
 #else
         case kAudioObjectPropertyName: PUT(CFStringRef, uid);
 #endif
-        case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR("iDroid"));
+        case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR("SukiDroid"));
         case kAudioDevicePropertyDeviceUID: PUT(CFStringRef, uid);
         case kAudioDevicePropertyModelUID: PUT(CFStringRef, CFSTR("iDroidAudio"));
         case kAudioDevicePropertyTransportType: PUT(UInt32, kAudioDeviceTransportTypeBuiltIn);

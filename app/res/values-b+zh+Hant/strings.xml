@@ -132,27 +132,27 @@
     <!-- 安裝分享給 SukiDroid 或用它開啟的 IPA 檔案（InstallActivity、Installer）。 -->
     <string name="ipa_pick">安裝 IPA</string>
     <string name="ipa_pick_detail">從安卓本地選擇 .ipa 或 .tipa 檔案並安裝到 %1$s</string>
-    <string name="share_install">iDroid 助手</string>
+    <string name="share_install">SukiDroid 助手</string>
     <string name="folder_title">共用 Android 資料夾</string>
-    <string name="folder_detail">選擇要讓 iOS App 以唯讀方式存取的資料夾，再透過 iDroid 助手連線。已下載的副本會保留在 iOS 中。</string>
+    <string name="folder_detail">選擇要讓 iOS App 以唯讀方式存取的資料夾，再透過 SukiDroid 助手連線。已下載的副本會保留在 iOS 中。</string>
     <string name="folder_selected">正在共用 %1$s。停止共用後，已下載的副本仍會保留在 iOS 中。</string>
     <string name="folder_choose">選擇資料夾</string>
     <string name="folder_stop">停止共用</string>
-    <string name="folder_ready">已取得資料夾的存取權。請在 iOS 中開啟 iDroid 助手並連線。</string>
+    <string name="folder_ready">已取得資料夾的存取權。請在 iOS 中開啟 SukiDroid 助手並連線。</string>
     <string name="folder_failed">無法保留此資料夾的讀取權限</string>
     <string name="share_detail">管理 iOS 助手，用於分享安裝 IPA、TIPA 和傳遞剪貼簿文字</string>
     <string name="share_detail_pad">管理 iPad 助手，用於分享安裝 IPA、TIPA 檔案</string>
-    <string name="helper_install_pad">在 iPad 中安裝 iDroid 助手，以便從分享選單安裝 IPA、TIPA 檔案？</string>
-    <string name="helper_remove_pad">是否解除安裝 iDroid 助手及其 iPad 分享擴充套件？</string>
-    <string name="helper_unavailable">此版本未包含 iDroid 助手。</string>
-    <string name="helper_install_confirm">在 iOS 中安裝 iDroid 助手？助手會替代原有的 SukiDroid Clip。</string>
-    <string name="helper_remove_confirm">是否解除安裝 iDroid 助手？解除安裝後將無法從 iOS 分享安裝包或傳遞剪貼簿文字。</string>
+    <string name="helper_install_pad">在 iPad 中安裝 SukiDroid 助手，以便從分享選單安裝 IPA、TIPA 檔案？</string>
+    <string name="helper_remove_pad">是否解除安裝 SukiDroid 助手及其 iPad 分享擴充套件？</string>
+    <string name="helper_unavailable">此版本未包含 SukiDroid 助手。</string>
+    <string name="helper_install_confirm">在 iOS 中安裝 SukiDroid 助手？助手會替代原有的 SukiDroid Clip。</string>
+    <string name="helper_remove_confirm">是否解除安裝 SukiDroid 助手？解除安裝後將無法從 iOS 分享安裝包或傳遞剪貼簿文字。</string>
     <string name="helper_install">安裝</string>
     <string name="helper_update">更新助手</string>
     <string name="helper_remove">解除安裝</string>
     <string name="helper_offline">請先啟動 iOS 再解除安裝助手</string>
     <string name="share_pending">正在安裝，請等待 iOS 桌面出現 SukiDroid 圖示</string>
-    <string name="share_failed">無法載入 iDroid 助手</string>
+    <string name="share_failed">無法載入 SukiDroid 助手</string>
     <string name="ipa_no_picker">無法開啟系統檔案選擇器</string>
     <string name="ipa_invalid_selection">無法讀取所選檔案，請重新選擇本地 IPA 檔案</string>
     <string name="ipa_target">安裝到 iOS</string>
@@ -354,7 +354,7 @@
     <!-- SukiDroid's own -->
     <string name="device_memory_ok">%1$s</string>
     <string name="settings_about">關於</string>
-    <string name="about_upstream">基於 SukiDroid</string>
+    <string name="about_upstream">基於 iDroid</string>
     <string name="settings_ios">iOS</string>
     <string name="settings_display">顯示</string>
     <string name="settings_solarium">液態玻璃（Solarium）</string>
