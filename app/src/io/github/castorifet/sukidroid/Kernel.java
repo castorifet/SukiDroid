@@ -183,7 +183,10 @@ final class Kernel {
                 && panelPrefs.getBoolean(SileoBootstrap.ENABLED + device.model, false);
         PhoneDisplay display = null, lighter = null;
         String macPanelSpec = null;
-        if (device.phone()) {
+        // GiOS's panel is the iPhone its MobileGestalt answers as (Gestalt), which fwprep gives
+        // its identity and registry: the phone's display settings are not for it.
+        boolean phoneDisplay = device.phone() && device != Device.GIOS;
+        if (phoneDisplay) {
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int quality = prefs.getInt(PhoneDisplay.SCALE, 3);
             int points = prefs.getInt(PhoneDisplay.WIDTH, 390);
@@ -203,8 +206,8 @@ final class Kernel {
             macPanelSpec = effectiveMacPanelSpec(c, extra);
             saveMacPanelSpec(c, macPanelSpec);
         }
-        String islandOverride = device.phone() ? BootStats.dynamicIslandOverride(extra) : null;
-        String islandMode = device.phone()
+        String islandOverride = phoneDisplay ? BootStats.dynamicIslandOverride(extra) : null;
+        String islandMode = phoneDisplay
                 ? BootStats.resolveDynamicIslandMode(panelPrefs.getString(DYNAMIC_ISLAND, "off"), extra)
                 : "off";
         boolean islandFill = "always".equals(islandMode);
@@ -214,6 +217,7 @@ final class Kernel {
             GuestFiles.install(c, root, camera, sileoSetting, islandFill);
             syncAppliedSerial(home, bootSerial);
             if (device.ios()) Locales.apply(c, root);  // Android's languages, region, clock format
+            FeatureFlags.apply(c, root);  // SukiDroid's settings: Liquid Glass (Solarium)
         };
         java.util.List<String> gpu;
         if (safe) {
@@ -251,7 +255,7 @@ final class Kernel {
             return State.FAILED;
         }
         cmd.addAll(gpu);
-        if (device.phone()) {
+        if (phoneDisplay) {
             // The picture drawn on the CPU is the lighter one (Gpu.start gave a host for the
             // wallpapers the same). Use the resolved scale, including Battery Saver and
             // command-line overrides. A pre-upgrade installation may have an untracked cache
