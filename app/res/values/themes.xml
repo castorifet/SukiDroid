@@ -1,48 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The panel: black, the whole screen. -->
-    <style name="Panel" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+    <!-- The panel: black, the whole screen. It still hosts dialogs (restart, network check),
+         so give them the same theme the settings use instead of the old black theme's default. -->
+    <style name="Panel" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+        <item name="android:alertDialogTheme">@style/Idroid.Dialog</item>
+        <item name="android:dialogTheme">@style/Idroid.Dialog</item>
+    </style>
 
-    <!-- The guide's and the settings' (Palette, which picks one before the views): pink, light
-         and soft, the default; pink in the dark; or the classic black. Their dialogs,
-         switches and fields follow the accent. -->
-    <style name="Pink" parent="@android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:colorPrimary">@color/pink_accent</item>
-        <item name="android:colorPrimaryDark">@color/pink_background</item>
-        <item name="android:colorAccent">@color/pink_accent</item>
-        <item name="android:colorControlActivated">@color/pink_accent</item>
-        <item name="android:windowBackground">@color/pink_background</item>
-        <item name="android:statusBarColor">@color/pink_background</item>
-        <item name="android:navigationBarColor">@color/pink_background</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:alertDialogTheme">@style/PinkDialog</item>
-    </style>
-    <style name="PinkDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
-        <item name="android:colorAccent">@color/pink_accent</item>
-        <item name="android:colorControlActivated">@color/pink_accent</item>
-        <item name="android:textColorPrimary">@color/pink_text</item>
-    </style>
-    <style name="PinkDark" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:colorPrimary">@color/pink_dark_accent</item>
-        <item name="android:colorPrimaryDark">@color/pink_dark_background</item>
-        <item name="android:colorAccent">@color/pink_dark_accent</item>
-        <item name="android:colorControlActivated">@color/pink_dark_accent</item>
-        <item name="android:windowBackground">@color/pink_dark_background</item>
-        <item name="android:statusBarColor">@color/pink_dark_background</item>
-        <item name="android:navigationBarColor">@color/pink_dark_background</item>
-        <item name="android:alertDialogTheme">@style/PinkDarkDialog</item>
-    </style>
-    <style name="PinkDarkDialog" parent="@android:style/Theme.Material.Dialog.Alert">
-        <item name="android:colorAccent">@color/pink_dark_accent</item>
-        <item name="android:colorControlActivated">@color/pink_dark_accent</item>
-        <item name="android:colorBackground">@color/pink_dark_card</item>
-        <item name="android:textColorPrimary">@color/pink_dark_text</item>
-    </style>
-    <style name="Classic" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:colorAccent">@color/classic_accent</item>
-        <item name="android:colorControlActivated">@color/classic_accent</item>
-        <item name="android:windowBackground">@android:color/black</item>
-        <item name="android:statusBarColor">@android:color/black</item>
-        <item name="android:navigationBarColor">@android:color/black</item>
+    <!-- The settings and the first-run guide: black with the app's palette, and the app's own
+         dialog style. Widgets the screens create by hand (Switch, SeekBar, ProgressBar,
+         AlertDialog) take their colours from here, so none falls back to the system's accent. -->
+    <style name="Theme.Idroid" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorBackground">@color/bg</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/bg</item>
+        <item name="android:colorPrimary">@color/bg</item>
+        <item name="android:colorPrimaryDark">@color/bg</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorControlActivated">@color/accent</item>
+        <item name="android:colorControlNormal">@color/text_secondary</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/text_secondary</item>
+        <item name="android:windowAnimationStyle">@style/Animation.Idroid.Activity</item>
+        <item name="android:alertDialogTheme">@style/Idroid.Dialog</item>
     </style>
 </resources>

@@ -16,7 +16,7 @@ static BOOL absent(NSString *path) {
   return lstat(path.fileSystemRepresentation, &st) != 0 && errno == ENOENT;
 }
 static BOOL moveAside(NSString *src, NSString *dst) {
-  // A rename on one volume only: never a copy and delete when it fails.
+  // 只做同卷改名。失败时绝不退化为复制后删除。
   return realDirectory(src) && absent(dst) &&
          rename(src.fileSystemRepresentation, dst.fileSystemRepresentation) == 0;
 }
@@ -29,7 +29,7 @@ static BOOL regularMarker(NSString *path) {
   struct stat st;
   return lstat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode);
 }
-// Binary or XML alike: the guest's dictionaryWithContentsOfFile: can give nil for XML.
+// 兼容二进制和 XML。客体的 dictionaryWithContentsOfFile: 读 XML 可能返回 nil。
 static NSDictionary *installDictionary(NSString *path) {
   NSData *data = regularMarker(path) ? [NSData dataWithContentsOfFile:path] : nil;
   id plist = data ? [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable

@@ -9,8 +9,7 @@
 - (NSString*)bundleVersion;
 @end
 
-// An old record and the new build can share the bundle ID: check the registered path and
-// the build number, allowing for /var and /private/var naming the same directory.
+// 旧记录和新版可能有相同的 ID。核对注册路径及构建号，允许 /var 和 /private/var 别名。
 static BOOL matchesInstallRecord(NSString* expected, NSString* build, NSString* registered, NSString* version) {
   if (!expected.length || !registered.length || (build.length && ![build isEqual:version])) return NO;
   struct stat a, b;

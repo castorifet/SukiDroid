@@ -16,7 +16,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-type tarEntry struct {
+type jbTarEntry struct {
 	name, body, link string
 	mode             int64
 	kind             byte
@@ -24,7 +24,7 @@ type tarEntry struct {
 }
 
 // writeBootstrap writes a .tar.zst of the entries, as Procursus's bootstraps are made.
-func writeBootstrap(t *testing.T, path string, entries []tarEntry) {
+func writeBootstrap(t *testing.T, path string, entries []jbTarEntry) {
 	t.Helper()
 	var buf bytes.Buffer
 	zw, err := zstd.NewWriter(&buf)
@@ -105,8 +105,8 @@ const sshdJob = `<?xml version="1.0" encoding="UTF-8"?>
 <key>ProgramArguments</key><array><string>/bin/sh</string><string>/usr/libexec/sshd-keygen-wrapper</string></array>
 </dict></plist>`
 
-func testBootstrap() []tarEntry {
-	return []tarEntry{
+func testBootstrap() []jbTarEntry {
+	return []jbTarEntry{
 		{name: ".", kind: tar.TypeDir, mode: 0o755},
 		{name: "./.procursus_strapped", kind: tar.TypeReg, mode: 0o644},
 		{name: "./bin", kind: tar.TypeDir, mode: 0o755},
@@ -324,14 +324,14 @@ func TestJailbreakJobThroughTheRootsLinks(t *testing.T) {
 	if _, err := os.Lstat(shell); err == nil {
 		t.Skip(shell + " exists on this machine")
 	}
-	var entries []tarEntry
+	var entries []jbTarEntry
 	for _, e := range testBootstrap() {
 		if e.name == "./bin/sh" {
-			e = tarEntry{name: "./bin/sh", kind: tar.TypeSymlink, link: shell}
+			e = jbTarEntry{name: "./bin/sh", kind: tar.TypeSymlink, link: shell}
 		}
 		entries = append(entries, e)
 	}
-	entries = append(entries, tarEntry{name: "." + shell, kind: tar.TypeReg, mode: 0o755, body: "dash"})
+	entries = append(entries, jbTarEntry{name: "." + shell, kind: tar.TypeReg, mode: 0o755, body: "dash"})
 	archive := filepath.Join(t.TempDir(), "bootstrap-ssh-iphoneos-arm.tar.zst")
 	writeBootstrap(t, archive, entries)
 	if err := installJailbreak(root, archive, "", "org.coolstar.sileo"); err != nil {

@@ -26,7 +26,7 @@ final class IpaSpace {
 
         Full(long bytes, long free, boolean knownPayload) {
             super("Insufficient storage to unpack IPA");
-            // Unpacking a stream knows only the next chunk's size: not what the whole install needs.
+            // 流式解包只知道下一块的大小，不把它当作整个安装的空间需求。
             needed = knownPayload ? (bytes > Long.MAX_VALUE - RESERVE ? Long.MAX_VALUE : bytes + RESERVE) : -1;
             this.free = free;
         }
@@ -39,7 +39,11 @@ final class IpaSpace {
             long bytes = 0;
             while (it.hasMoreElements()) {
                 ZipEntry e = it.nextElement();
-                if (e.isDirectory() || !e.getName().startsWith("Payload/")) continue;
+                // Installer skips AppleDouble files before resolving payload paths.
+                if (IpaPayload.sidecar(e.getName())) continue;
+                int start = 0;
+                while (e.getName().startsWith("./", start)) start += 2;
+                if (e.isDirectory() || !e.getName().startsWith("Payload/", start)) continue;
                 long size = e.getSize();
                 if (size < 0) return 0;
                 if (size > Long.MAX_VALUE - bytes) return Long.MAX_VALUE;
@@ -63,7 +67,7 @@ final class IpaSpace {
     }
 
     void entry() throws Full {
-        // Small files and empty directories take blocks too: check again by entries, not bytes alone.
+        // 小文件、空目录也会占用磁盘块，不能只根据已写入的字节数复查。
         if (++entries >= 128) check(0);
     }
 

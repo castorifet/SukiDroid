@@ -34,7 +34,7 @@ each other:
 | 1 | Metal/Apple GPUs return zero when reading a `DontCare` colour attachment; Vulkan `LOAD_OP_DONT_CARE` returns prior memory on Adreno. | `pass.rs` (`target()`): rewrite `DONT_CARE` colour loads to `VK_ATTACHMENT_LOAD_OP_CLEAR` (clear value `0`). | **Strictly required** (Metal vs. Vulkan semantics). |
 | 2 | Metal orders framebuffer fetch in primitive order even for overlapping triangles inside one draw call; Vulkan subpass barriers only order separate draws. | `floor.rs`, `device.rs`, `render_pass.rs`, `render.rs`: enable `VK_EXT_rasterization_order_attachment_access` (colour feature) and set the matching subpass and pipeline colour-blend flags on the own-inputs path. | **Strictly required** (Metal vs. Vulkan semantics). |
 | 3 | First in-place read after render pass load/clear lacked an explicit in-pass `BY_REGION` barrier. | `render_encoder.rs` (`in_place_ordered()`): emit the `BY_REGION` `COLOR_ATTACHMENT_WRITE → INPUT_ATTACHMENT_READ` barrier when `self.in_place_owed \|\| !self.drew`. | **Subsumed on two-subpass passes** by the `0 → 1` dependency; still acts as a defensive load-to-first-read barrier on single-subpass own-inputs passes (1 colour attachment, 4× MSAA, or devices without `raster_order`). |
-| 4 | Adreno 840 FlexRender driver bug splits clears/writes (SYSMEM) and `subpassLoad` (uninitialized GMEM SRAM) in single-subpass multi-attachment passes. | `render_pass.rs`, `render.rs`, `tests/render_pass.rs`: prepend an empty `subpass 0` + `BY_REGION` `0 → 1` dependency + `vkCmdNextSubpass2` into `subpass 1` for single-sample own-inputs passes with ≥ 2 colour attachments. | **Strictly required** (eliminates the remaining ~12k pixels on Adreno 840). |
+| 4 | Adreno FlexRender driver bug splits clears/writes (SYSMEM) and `subpassLoad` (uninitialized GMEM SRAM) in single-subpass passes (≥ 2 colour attachments on Adreno 840; also 1 colour attachment with `LOAD_OP_LOAD` and low coverage on Adreno 830 / macOS `WindowServer`). | `render_pass.rs`, `render.rs`, `tests/render_pass.rs`: prepend an empty `subpass 0` + `BY_REGION` `0 → 1` dependency + `vkCmdNextSubpass2` into `subpass 1` on `VK_DRIVER_ID_QUALCOMM_PROPRIETARY` for single-sample own-inputs passes with ≥ 1 colour attachment. | **Strictly required** (eliminates the remaining ~12k pixels on Adreno 840 and cursor/window static blocks on Adreno 830). |
 
 ### Why Fixes #1 and #2 Are Independently Necessary
 
@@ -61,10 +61,46 @@ each other:
   before `subpass 1`'s reads (both pure-Vulkan two-subpass tests with zero in-pass
   barriers and Metal tests with in-pass barriers disabled pass with 0 errors).
 - Fix #3 is still kept because **single-subpass** own-inputs passes remain for
-  1-colour-attachment passes and 4× MSAA passes (and for devices without
+  4× MSAA passes (and for non-Qualcomm devices or devices without
   `VK_EXT_rasterization_order_attachment_access`), where `LOAD_OP_CLEAR`
   (`COLOR_ATTACHMENT_WRITE`) directly precedes draw 0's `INPUT_ATTACHMENT_READ` in the
-  same subpass. The cost is at most one on-chip `BY_REGION` barrier per pass.
+  same subpass. The current `in_place_first_pending` state preserves this load-to-first-read
+  barrier once per rendering instance, including after an ordinary draw or a restart.
+
+### Reads after pipelines without the rasterization-order flag
+
+The subpass keeps its rasterization-order flag, but a pipeline takes the matching
+colour-blend flag only when its fragment function reads an input attachment. A pipeline
+that reads none needs no primitive ordering of its own; flagging it can serialize a fine
+mesh unnecessarily. The flag gating is already in the pinned `metal2vulkan` source.
+
+In a mixed pass, a later flagged pipeline must still read the writes of earlier pipelines
+without the flag. `RenderCommandEncoder::in_place_unflagged` records an own-inputs draw
+whose pipeline reads no input attachment since the last ordering barrier. The next
+in-place read pays a `BY_REGION` `COLOR_ATTACHMENT_WRITE → INPUT_ATTACHMENT_READ` barrier
+even with `raster_order`. The barrier clears that state; a rendering restart resets it
+and restores `in_place_first_pending` so its load-to-first-read barrier is preserved.
+Consecutive reads whose preceding draws all have the flag need no additional barrier.
+A pass that reads no attachment, such as Mercury's wallpaper mesh, gains no barrier.
+
+On ARM's proprietary Mali driver (`Core::raster_order_all`) every pipeline made against an
+ordered subpass takes the colour-blend flag, whether or not it reads an input attachment.
+No draw is then left unflagged, so `in_place_unflagged` records no barrier. The first read of
+each rendering instance keeps its load-to-read barrier (`in_place_first_pending`). On Mali each
+`BY_REGION` barrier after a non-reading draw drained the tile's fragment work before a Core
+Animation material or blur layer, while the flag on non-reading pipelines measured no cost
+(Mercury included). Dropping the first-read barrier as well left horizontal streaks in a video
+layer read in place on a Mali-G925 (Douyin), so it stays. Qualcomm keeps the
+gating above.
+
+This is the remaining ordering fix from [PR #1613](https://github.com/tiann/iDroid/pull/1613),
+by Marne Kismann. That PR reports stale reads on an Adreno 830 with two colours at 48 × 48
+pixels after blending draws without the flag, while the same workload at 300 × 300 passed.
+Its regression test, `every_device_reads_in_place_what_the_blended_draws_before_wrote`,
+runs 40 rounds of three blending draws followed by one reading draw across 20 passes.
+Every `R32Float` texel must be 160; on native-blend own-inputs devices the port also checks
+one in-pass barrier per round. Passing on a feedback-loop device does not exercise this
+ordering path.
 
 ## Deep Dive: Adreno 840 FlexRender Driver Bug (Cause #4)
 
@@ -147,9 +183,10 @@ avoid it.
 
 In `crates/metal2vulkan-runtime/src/render_pass.rs` and `render.rs`:
 
-- **`Shape::two_subpasses()`** returns `true` when all of the following hold:
+- **`Shape::two_subpasses()`** returns `true` (gated on `VK_DRIVER_ID_QUALCOMM_PROPRIETARY`
+  via `Core::adreno_two_subpasses`) when all of the following hold:
   - own-inputs form (`self.inputs.is_some()`),
-  - at least 2 active colour attachments (`self.colors.iter().flatten().count() >= 2`),
+  - at least 1 active colour attachment (`self.colors.iter().flatten().count() >= 1`),
   - no colour or depth/stencil resolve attachments (`self.resolves.is_empty()` and
     `self.depth_stencil_resolve.is_none()`),
   - every attachment is single-sample (`samples == VK_SAMPLE_COUNT_1_BIT`).
@@ -186,19 +223,27 @@ and already stay on GMEM on Adreno 840 (verified 0 errors in standalone testing)
 
 ### Expected Runtime Cost
 
-- **Two-subpass (`Shape::two_subpasses()`)**: Minimal. Applies only to single-sample
-  own-inputs passes with ≥ 2 colour attachments. `subpass 0` has zero draws and connects
-  to `subpass 1` via `BY_REGION`, keeping execution inside on-chip GMEM with no
-  GMEM ↔ SYSMEM flush/reload and only one extra `vkCmdNextSubpass2` command. Passes that
-  previously fell into direct-to-SYSMEM mode now take GMEM binning, which is the only
-  correct on-chip path for `subpassLoad` on Adreno and far cheaper than falling back to
-  copy-form texture copies.
+- **Two-subpass (`Shape::two_subpasses()`)**: Minimal. Applies only on Qualcomm proprietary
+  drivers (`VK_DRIVER_ID_QUALCOMM_PROPRIETARY`) to single-sample own-inputs passes with ≥ 1
+  colour attachment. `subpass 0` has zero draws and connects to `subpass 1` via `BY_REGION`,
+  keeping execution inside on-chip GMEM with no GMEM ↔ SYSMEM flush/reload and only one extra
+  `vkCmdNextSubpass2` command. Passes that previously fell into direct-to-SYSMEM mode now take
+  GMEM binning, which is the only correct on-chip path for `subpassLoad` on Adreno and far
+  cheaper than falling back to copy-form texture copies. On Adreno 830 (`driverVer 0x80320040`,
+  Vulkan `1.3.284`), extending `two_subpasses()` from `>= 2` to `>= 1` eliminated uninitialized
+  SRAM static blocks on macOS `WindowServer`'s single-colour `LOAD_OP_LOAD` dirty-rect passes
+  (software cursor trails, Lock Screen clock, TextEdit rounded corners and toolbar) at ~1.1–1.5 ms
+  GPU time per frame.
 - **`DontCare → CLEAR`**: On tiled GPUs, `LOAD_OP_CLEAR` is an on-chip tile clear with no
   external memory read; on direct-mode paths UBWC fast-clear keeps the cost low.
 - **`VK_EXT_rasterization_order_attachment_access`**: Only active on own-inputs subpasses
-  and pipelines, serializing only pixels covered by overlapping triangles within a single
-  draw (required for Metal semantics).
-- **`!self.drew` barrier**: At most one on-chip `BY_REGION` barrier per own-inputs pass.
+  and pipelines whose fragment functions read an input attachment, ordering overlapping
+  fragments as required for Metal semantics. Pipelines that read none omit the flag.
+- **In-pass barriers**: `in_place_first_pending` preserves the load-to-first-read barrier
+  per rendering instance. With raster order, `in_place_unflagged` also requires one before
+  the first read after draws without the flag; reading-only stretches add none.
+  On Mali (`raster_order_all`) every ordered pipeline is flagged, so only the first-read
+  barrier is recorded.
 
 ### Optional Future Bandwidth Optimization: `TRANSIENT_ATTACHMENT`
 

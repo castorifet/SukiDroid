@@ -8,7 +8,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"time"
 
+	apfs "github.com/blacktop/go-apfs"
+	"github.com/blacktop/go-apfs/types"
 	"github.com/blacktop/go-plist"
 )
 
@@ -25,41 +30,55 @@ const (
 	deviceTreeSize = 51568
 )
 
-// A device's firmware: its build, its IPSW and the members of it install reads. A watch has
-// no OS cryptex: its shared cache is on the System volume.
+// The App cryptex (Cryptex1,AppOS in the IPSW's BuildManifest): Safari's settings pane and
+// its daemons. The iPad's IPSW has the same image.
+const (
+	appCryptexImage = "141-08824-252.dmg"
+	appCryptexSize  = 16777216
+)
+
+// A device's firmware: its IPSW and the members of it install reads. A watch has no OS
+// cryptex: its shared cache is on the System volume.
 type firmwareSet struct {
-	build          string
-	ipswSize       int64
-	systemImage    string
-	systemSize     uint64
-	cryptexImage   string // "" when the firmware has none
-	cryptexSize    uint64
-	deviceTree     string
-	deviceTreeSize uint64
+	build           string // "" for a device's sole firmware (-build chooses among several)
+	ipswSize        int64
+	systemImage     string
+	systemSize      uint64
+	cryptexImage    string // "" when the firmware has none
+	cryptexSize     uint64
+	appCryptexImage string // "" when the firmware has none (Safari's App cryptex)
+	appCryptexSize  uint64
+	deviceTree      string
+	deviceTreeSize  uint64
 	// The cryptex is deflated in the IPSW (iPadOS 17's): the app inflates it as it downloads
-	// it, and a local IPSW's is inflated beside the others first (it is read in place otherwise).
+	// it, and a local IPSW's is extracted beside the others first (it is read in place otherwise).
 	cryptexDeflated bool
 }
 
-const phoneDevice = "iPhone14,7"
+const (
+	phoneDevice = "iPhone14,7"
+	macDevice   = "MacBookAir10,1"
+)
 
 // GiOS's hardware: an iPad (10th generation, Wi-Fi), whose iPadOS 17.6.1 (21G101) it runs as
-// an iPhone (gestalt.go). Its System volume is a UDIF image (udif.go), stored in the IPSW.
+// an iPhone (gestalt.go). Its System volume is a UDIF image (udif.go), stored in the IPSW, and
+// its OS cryptex is deflated there.
 const giosDevice = "iPad13,18"
-
-// The phone's firmware where nothing says otherwise.
-const phoneBuild = "24B156"
 
 // The firmwares install knows, by device, the first of each its own unless -build names
 // another. The phone's are iOS 27.2.1 (24B156) and iOS 26.0 beta 1 (23A5260n, the developer
-// seed of June 2025); the watch's is watchOS 27.2 (24S118). The app's Device.java has the same
-// members.
+// seed of June 2025). Device.java lists the same IPSW members.
 var firmwares = map[string][]firmwareSet{
 	phoneDevice: {
-		{phoneBuild, ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, deviceTree, deviceTreeSize, false},
-		{"23A5260n", 9779458836, "044-45174-078.dmg.aea", 7381975040, "044-45461-079.dmg.aea", 1845493760, deviceTree, 51139, false},
+		{"", ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, appCryptexImage, appCryptexSize, deviceTree, deviceTreeSize, false},
+		{build: "23A5260n", ipswSize: 9779458836, systemImage: "044-45174-078.dmg.aea", systemSize: 7381975040,
+			cryptexImage: "044-45461-079.dmg.aea", cryptexSize: 1845493760, deviceTree: deviceTree, deviceTreeSize: 51139},
 	},
-	"Watch7,1": {{"24S118", 5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "DeviceTree.n207sap.im4p", 39613, false}},
+	"Watch7,1": {{"", 5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, false}},
+	// MacBook Air (M1): macOS 27.2.1 (26B131).
+	macDevice: {{"", 25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, false}},
+	// iPad mini (6th generation), Wi-Fi: iPadOS 27.2.1 (24B156), laid out as the phone's.
+	"iPad14,1": {{"", 11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, appCryptexImage, appCryptexSize, "DeviceTree.j310ap.im4p", 40079, false}},
 	giosDevice: {{build: "21G101", ipswSize: 7640754121, systemImage: "090-92854-098.dmg", systemSize: 5782624807,
 		cryptexImage: "090-92647-102.dmg", cryptexSize: 3542089728, deviceTree: "DeviceTree.j271ap.im4p",
 		deviceTreeSize: 37947, cryptexDeflated: true}},
@@ -83,13 +102,63 @@ func firmwareFor(device, build string) (firmwareSet, error) {
 }
 
 // members are what install reads of the firmware's IPSW, the device tree first; the
-// images are read in place, so they must be stored, not compressed.
+// large AEA images are read in place, so they must be stored, not compressed.
 func (f firmwareSet) members() []ipswMember {
 	m := []ipswMember{{deviceTreeDir + f.deviceTree, f.deviceTreeSize, false}}
+	if f.appCryptexImage != "" {
+		m = append(m, ipswMember{f.appCryptexImage, f.appCryptexSize, false})
+	}
 	if f.cryptexImage != "" {
-		m = append(m, ipswMember{f.cryptexImage, f.cryptexSize, !f.cryptexDeflated})
+		m = append(m, ipswMember{f.cryptexImage, f.cryptexSize, true})
 	}
 	return append(m, ipswMember{f.systemImage, f.systemSize, true})
+}
+
+const (
+	iosCacheDir = "System/Library/Caches/com.apple.dyld"
+	macCacheDir = "System/Library/dyld"
+)
+
+// Only filter the volume that holds the cache. On the phone, writing the symbols
+// just to remove them in prepareCache would cost another 1.25 GB.
+func installEntries(system bool, cacheDir string) entryFilter {
+	return func(dir string, entries []apfs.Entry) []apfs.Entry {
+		if system && dir == "" {
+			// The APFS driver's placeholder does not belong in the root.
+			return slices.DeleteFunc(entries, func(e apfs.Entry) bool { return e.Name == ".file" })
+		}
+		if cacheDir == "" || dir != cacheDir {
+			return entries
+		}
+		entries = slices.DeleteFunc(entries, func(e apfs.Entry) bool {
+			return e.Type == uint16(types.DT_REG) && discardCacheFile(e.Name)
+		})
+		// The largest subcache sorts last by name. Start it alongside the others.
+		for i, e := range entries {
+			if strings.HasSuffix(e.Name, ".dyldlinkedit") {
+				entries[0], entries[i] = entries[i], entries[0]
+				break
+			}
+		}
+		return entries
+	}
+}
+
+// Rebase and rewrite each subcache while its pages are still hot. Waiting for the
+// entire volume to be written can cost a second read of several GB on a phone.
+func installOptions(dest string, system bool, cacheDir string) extractOptions {
+	opts := extractOptions{filter: installEntries(system, cacheDir)}
+	if cacheDir != "" {
+		prefix := filepath.Join(dest, cacheDir) + "/"
+		host := HostOptions()
+		opts.afterWrite = func(path string) error {
+			if name, ok := strings.CutPrefix(path, prefix); ok && cacheFileName.MatchString(name) {
+				return prepareCacheFile(path, host, false)
+			}
+			return nil
+		}
+	}
+	return opts
 }
 
 // install makes a root ikernel boots out of the downloaded members, in `root`, which must
@@ -141,13 +210,14 @@ func install(args []string) error {
 		}
 		defer os.Remove(img(fw.deviceTree) + ".local")
 		open = func(name string) (*image, error) {
-			if !archive.stored(name) {
-				// A deflated member (GiOS's cryptex) cannot be read in place: inflated beside
-				// the others first, and removed once it is extracted (below).
-				if err := archive.inflate(name, img(name), progressBytes); err != nil {
+			if !archive.isStored(name) {
+				tmp := img(name) + ".local"
+				if err := archive.extractFile(name, tmp); err != nil {
 					return nil, err
 				}
-				return openImage(img(name))
+				im, err := openImage(tmp)
+				os.Remove(tmp)
+				return im, err
 			}
 			r, size, err := archive.section(name)
 			if err != nil {
@@ -160,14 +230,29 @@ func install(args []string) error {
 		return err
 	}
 
+	// CI and the app's fwprep.log both capture stderr. Keep the progress
+	// protocol on stdout independent of the timings.
+	var current string
+	var started time.Time
+	step := func(name string) {
+		if current != "" {
+			fmt.Fprintf(os.Stderr, "fwprep: %s took %s\n", current, time.Since(started).Round(time.Millisecond))
+		}
+		current, started = name, time.Now()
+		fmt.Println("step", name)
+	}
+
 	// The System volume, with what restore leaves of the Data volume under private/var.
 	step("system")
 	im, err := open(fw.systemImage)
 	if err != nil {
 		return err
 	}
-	// The volume's root has a .file (a placeholder of the APFS driver's) no root has.
-	err = extract(im, "", *root, func(rel string) bool { return rel == ".file" }, progressBytes)
+	systemCache := ""
+	if fw.cryptexImage == "" {
+		systemCache = iosCacheDir
+	}
+	err = extract(im, "", *root, installOptions(*root, true, systemCache), progressBytes)
 	im.Close()
 	if err != nil {
 		return fmt.Errorf("system volume: %w", err)
@@ -175,19 +260,70 @@ func install(args []string) error {
 
 	// The OS cryptex, where the System volume's System/Cryptexes/OS points, and the shared
 	// cache in it; without one the cache is on the System volume.
-	cacheDir := filepath.Join(*root, "System/Library/Caches/com.apple.dyld")
+	cacheDir := filepath.Join(*root, systemCache)
 	if fw.cryptexImage != "" {
 		step("cryptex")
 		im, err = open(fw.cryptexImage)
 		if err != nil {
 			return err
 		}
-		err = extract(im, "", filepath.Join(*root, "private/preboot/Cryptexes/OS"), nil, progressBytes)
+		cryptexRoot := filepath.Join(*root, "private/preboot/Cryptexes/OS")
+		cryptexCache := iosCacheDir
+		if *device == macDevice {
+			cryptexRoot = filepath.Join(*root, "System/Volumes/Preboot/Cryptexes/OS")
+			cryptexCache = macCacheDir
+		}
+		err = extract(im, "", cryptexRoot, installOptions(cryptexRoot, false, cryptexCache), progressBytes)
 		im.Close()
 		if err != nil {
 			return fmt.Errorf("OS cryptex: %w", err)
 		}
-		cacheDir = filepath.Join(*root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld")
+		cacheDir = filepath.Join(cryptexRoot, cryptexCache)
+		if *device == macDevice {
+			linkDir := filepath.Join(*root, "System/Cryptexes")
+			if err := os.MkdirAll(linkDir, 0o755); err != nil {
+				return err
+			}
+			link := filepath.Join(linkDir, "OS")
+			if _, lerr := os.Lstat(link); os.IsNotExist(lerr) {
+				if err := os.Symlink("../Volumes/Preboot/Cryptexes/OS", link); err != nil {
+					return err
+				}
+			}
+		}
+		if fw.appCryptexImage != "" {
+			im, err = open(fw.appCryptexImage)
+			if err != nil {
+				return err
+			}
+			// Where the System volume's System/Cryptexes/App points: on the phone and the
+			// iPad a link the volume has, which without this dangles, and with it
+			// System/Library/PreferenceBundles/MobileSafariSettings.bundle (issue #3163).
+			appCryptexRoot := filepath.Join(*root, "private/preboot/Cryptexes/App")
+			if *device == macDevice {
+				appCryptexRoot = filepath.Join(*root, "System/Volumes/Preboot/Cryptexes/App")
+			}
+			// No progress of its own: it is in the cryptex step, whose count the OS cryptex
+			// has just brought to its end, and a second count from zero would take the
+			// app's bar back. The image is small beside it.
+			err = extract(im, "", appCryptexRoot, extractOptions{}, nil)
+			im.Close()
+			if err != nil {
+				return fmt.Errorf("App cryptex: %w", err)
+			}
+			if *device == macDevice {
+				linkDir := filepath.Join(*root, "System/Cryptexes")
+				if err := os.MkdirAll(linkDir, 0o755); err != nil {
+					return err
+				}
+				link := filepath.Join(linkDir, "App")
+				if _, lerr := os.Lstat(link); os.IsNotExist(lerr) {
+					if err := os.Symlink("../Volumes/Preboot/Cryptexes/App", link); err != nil {
+						return err
+					}
+				}
+			}
+		}
 	}
 
 	if *device == giosDevice {
@@ -207,12 +343,14 @@ func install(args []string) error {
 	}
 
 	step("cache")
-	if err := prepareCache(cacheDir, HostOptions(),
-		func(done, total int) { fmt.Printf("progress %d %d\n", done, total) }); err != nil {
+	if err := patchCache(cacheDir); err != nil {
 		return fmt.Errorf("shared cache: %w", err)
 	}
 
 	step("registry")
+	if _, err := ensureDeviceIdentity(*root); err != nil {
+		return fmt.Errorf("device identity: %w", err)
+	}
 	treePath := img(fw.deviceTree)
 	if *local {
 		treePath += ".local"
@@ -222,8 +360,14 @@ func install(args []string) error {
 	}
 
 	step("data")
-	if err := prepareData(*root, *ikernel, false); err != nil {
-		return fmt.Errorf("data volume: %w", err)
+	if *device == macDevice {
+		if err := prepareMacOSData(*root); err != nil {
+			return fmt.Errorf("macOS data volume: %w", err)
+		}
+	} else {
+		if err := prepareData(*root, *ikernel, false, "no"); err != nil {
+			return fmt.Errorf("data volume: %w", err)
+		}
 	}
 
 	// What scripts/demo.sh marks a root it installed with.
@@ -232,8 +376,8 @@ func install(args []string) error {
 			return err
 		}
 	}
-	if !*keep && (!*local || fw.cryptexDeflated) {
-		for _, name := range []string{fw.systemImage, fw.cryptexImage} {
+	if !*keep && !*local {
+		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.appCryptexImage} {
 			if name == "" {
 				continue
 			}
@@ -244,8 +388,6 @@ func install(args []string) error {
 	step("done")
 	return nil
 }
-
-func step(name string) { fmt.Println("step", name) }
 
 func progressBytes(files, bytes int64) { fmt.Printf("progress %d %d\n", bytes, files) }
 

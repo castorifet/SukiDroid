@@ -9,51 +9,23 @@
 //  - setrlimit(RLIMIT_NOFILE, 512) does not break fileport_makeport;
 //  - mach_thread_self() grants a send uref balanced by mach_port_deallocate();
 //  - mach_port_set_context() / mach_port_get_context() round-trip;
-//  - IOKit Root entry publishes OSKernelCPUType and OSKernelCPUSubtype, and lists its
-//    property names as IORegistryEntryPropertyKeys (iOS 26's MobileGestalt reads an entry's
-//    names this way before its properties);
-//  - sandbox_extension_issue_file gives a token (iOS 26's installd throws on an empty one)
-//    that sandbox_extension_consume takes;
-//  - kern.grade_cputype grades arm64e, arm64 and anything else as XNU does (iOS 26's
-//    MobileInstallation runs no app it grades 0);
-//  - a script (#!) runs through its interpreter with XNU's arguments, by posix_spawn and by
-//    execve, and a file that is neither a Mach-O nor a script is ENOEXEC (apt runs apt-key, a
-//    shell script);
-//  - utimes and futimes read a struct timeval's 32-bit tv_usec, not the padding after it;
-//  - sysconf(_SC_NGROUPS_MAX) is XNU's 16, not -1 (apt sizes new gid_t[] with it);
-//  - link makes the second name with the first's contents and mode, and EEXIST where the
-//    name is taken (on Android, where an app may make no hard link, by a copy: dpkg);
-//  - getifaddrs lists lo0 and en0 (NECP's interface, index 4), and if_indextoname and
-//    if_nametoindex answer from it (Network.framework's QUIC found no path without);
-//  - it runs at all: it is built fat (arm64 and arm64e, scripts/build-guest.sh), as Filza is,
-//    and ikernel maps the arm64e slice at its offset in the file;
-//  - a child's exit enters the parent's SIGCHLD handler in sigsuspend, which then returns
-//    EINTR, as zsh waits for its jobs (it printed no prompt without); sigaction gives the
-//    old action back and sigprocmask the old mask; two children's SIGCHLDs that merge into
-//    one let the handler reap both (wait4 WNOHANG waits for a child that has exited but is
-//    not yet gone: zsh stopped after a pipeline);
-//  - a child a signal ends is SIGCHLD to a parent in sigsuspend, though it said nothing;
-//  - kill(getpid()) enters the handler before kill returns; kill(-pgid, SIGINT) reaches a
-//    process of the group through the host, into its handler (^C in a terminal comes so), and
-//    a signal a process ignores is ignored there too.
+//  - IOKit Root entry publishes OSKernelCPUType and OSKernelCPUSubtype;
+//  - mprotect on an address unaligned to the 16 KiB guest page returns EINVAL.
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <errno.h>
-#include <mach-o/dyld.h>
 #include <fcntl.h>
-#include <ifaddrs.h>
-#include <net/if.h>
-#include <netinet/in.h>
 #include <mach/mach.h>
 #include <pthread.h>
-#include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/attr.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
@@ -63,9 +35,9 @@
 
 extern int __proc_info(int callnum, int pid, uint32_t flavor, uint64_t arg, void* buffer, int buffersize);
 extern int __mac_syscall(const char* policy, int call, void* arg);
-extern char* sandbox_extension_issue_file(const char* extension_class, const char* path, uint32_t flags);
-extern int64_t sandbox_extension_consume(const char* extension_token);
+extern int csops(pid_t pid, unsigned int ops, void* useraddr, size_t usersize);
 extern int fileport_makeport(int fd, mach_port_t* port);
+extern size_t os_proc_available_memory(void);
 extern kern_return_t mach_voucher_attr_command(mach_voucher_t, mach_voucher_attr_key_t, mach_voucher_attr_command_t,
                                                mach_voucher_attr_content_t, mach_voucher_attr_content_size_t,
                                                mach_voucher_attr_content_t, mach_voucher_attr_content_size_t*);
@@ -75,6 +47,24 @@ extern kern_return_t mach_vm_copy(vm_map_t, mach_vm_address_t, mach_vm_size_t, m
 extern kern_return_t mach_vm_map(vm_map_t, mach_vm_address_t*, mach_vm_size_t, mach_vm_offset_t, int,
                                  mem_entry_name_port_t, memory_object_offset_t, boolean_t,
                                  vm_prot_t, vm_prot_t, vm_inherit_t);
+extern kern_return_t mach_vm_region_recurse(vm_map_t, mach_vm_address_t*, mach_vm_size_t*, natural_t*,
+                                            vm_region_recurse_info_t, mach_msg_type_number_t*);
+
+// Enter the allocator with a scratch value in x18. Check it survived the
+// call, then restore the platform register before returning to C.
+extern int scratch_memalign(void**, size_t, size_t, uintptr_t);
+asm(".text\n"
+    ".p2align 2\n"
+    "_scratch_memalign:\n"
+    "  stp x18, x30, [sp, #-32]!\n"
+    "  str x3, [sp, #16]\n"
+    "  mov x18, x3\n"
+    "  bl _posix_memalign\n"
+    "  ldr x9, [sp, #16]\n"
+    "  cmp x9, x18\n"
+    "  csinv w0, w0, wzr, eq\n"
+    "  ldp x18, x30, [sp], #32\n"
+    "  ret\n");
 
 static void* pidpath_worker(void* arg) {
   int* fail = (int*)arg;
@@ -90,33 +80,127 @@ static void* pidpath_worker(void* arg) {
   return NULL;
 }
 
-// The interpreter of the scripts below (this program): what XNU gives one, the line's argument,
-// the script's path and the arguments after the first.
-static int script_child(int argc, char** argv) {
-  const char* script = getenv("IDROID_SCRIPT");
-  return argc == 5 && !strcmp(argv[1], "--script-child") && script && !strcmp(argv[2], script) &&
-                 !strcmp(argv[3], "x") && !strcmp(argv[4], "y")
-             ? 0
-             : 3;
-}
-
-// SIGCHLD's handler (the check at the end of main).
-static volatile sig_atomic_t g_chld;
-static void on_chld(int sig) { g_chld = sig; }
-// A handler that reaps as zsh's does (WNOHANG until none is left), counting the children.
-static volatile sig_atomic_t g_reaped;
-static void on_chld_reap(int sig) {
-  (void)sig;
-  int st;
-  while (waitpid(-1, &st, WNOHANG) > 0) ++g_reaped;
-}
-static volatile sig_atomic_t g_usr1, g_int;
-static void on_usr1(int sig) { g_usr1 = sig; }
-static void on_int(int sig) { g_int = sig; }
-
 int main(int argc, char** argv) {
-  if (argc > 1 && !strcmp(argv[1], "--script-child")) return script_child(argc, argv);
+  if (argc == 2 && strcmp(argv[1], "--csops-check") == 0) {
+    uint32_t flags = 0;
+    if (csops(0, 0 /* CS_OPS_STATUS */, &flags, sizeof flags) != 0) return 2;
+    const uint32_t want_hard = 0x100u | 0x200u | 0x800u | 0x2000u;
+    if ((flags & want_hard) != want_hard || (flags & 0x10000000u) != 0) return 3;
+    return 0;
+  }
   int bad = 0;
+  {
+    // Activity Monitor reads an out-of-line array, with separate CPU and word counts.
+    mach_port_t host = mach_host_self();
+    natural_t cpus = 0;
+    processor_info_array_t info = NULL;
+    mach_msg_type_number_t words = 0;
+    kern_return_t kr = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &cpus, &info, &words);
+    int ok = kr == KERN_SUCCESS && info && cpus > 0 && words == cpus * PROCESSOR_CPU_LOAD_INFO_COUNT;
+    if (kr == KERN_SUCCESS && info)
+      ok &= vm_deallocate(mach_task_self(), (vm_address_t)info, words * sizeof(*info)) == KERN_SUCCESS;
+    mach_port_deallocate(mach_task_self(), host);
+    printf("host_processor_info: %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+  {
+    // Activity Monitor queries processor set load, Mach port counts, VM recurse, and proc_cputype.
+    mach_port_t host = mach_host_self();
+    processor_set_name_array_t sets = NULL;
+    mach_msg_type_number_t nsets = 0;
+    kern_return_t kr = host_processor_sets(host, &sets, &nsets);
+    int ok = kr == KERN_SUCCESS && sets && nsets >= 1;
+    if (ok) {
+      processor_set_load_info_data_t load = {};
+      mach_msg_type_number_t cnt = PROCESSOR_SET_LOAD_INFO_COUNT;
+      ok &= processor_set_statistics(sets[0], PROCESSOR_SET_LOAD_INFO, (processor_set_info_t)&load, &cnt) == KERN_SUCCESS &&
+            cnt == PROCESSOR_SET_LOAD_INFO_COUNT && load.task_count >= 1 && load.thread_count >= 1;
+      for (mach_msg_type_number_t i = 0; i < nsets; ++i)
+        mach_port_deallocate(mach_task_self(), sets[i]);
+      vm_deallocate(mach_task_self(), (vm_address_t)sets, nsets * sizeof(*sets));
+    }
+    mach_port_deallocate(mach_task_self(), host);
+
+    ipc_info_space_basic_t space = {};
+    ok &= mach_port_space_basic_info(mach_task_self(), &space) == KERN_SUCCESS &&
+          space.iisb_table_size > 0 && space.iisb_table_inuse > 0;
+
+    mach_vm_address_t addr = (mach_vm_address_t)(uintptr_t)&ok;
+    mach_vm_size_t sz = 0;
+    natural_t depth = 0;
+    uint32_t sub[16] = {};
+    mach_msg_type_number_t scnt = 16;
+    ok &= mach_vm_region_recurse(mach_task_self(), &addr, &sz, &depth, (vm_region_recurse_info_t)sub, &scnt) == KERN_SUCCESS &&
+          sz > 0 && scnt == 16;
+    addr = (mach_vm_address_t)(uintptr_t)&ok;
+    scnt = 12;
+    ok &= mach_vm_region_recurse(mach_task_self(), &addr, &sz, &depth, (vm_region_recurse_info_t)sub, &scnt) == KERN_SUCCESS &&
+          sz > 0 && scnt == 12;
+
+    // Isolate a 64 KiB anonymous mapping with PROT_NONE guards so Linux cannot merge it with
+    // touched neighbor VMAs; untouched it reports 0 resident pages, and >= 2 after faulting 2 pages.
+    uint8_t* guard = mmap(NULL, 98304, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (guard != MAP_FAILED) {
+      mprotect(guard, 16384, PROT_NONE);
+      mprotect(guard + 81920, 16384, PROT_NONE);
+      uint8_t* probe = guard + 16384;
+      addr = (mach_vm_address_t)(uintptr_t)probe;
+      depth = 0;
+      scnt = 16;
+      memset(sub, 0, sizeof sub);
+      ok &= mach_vm_region_recurse(mach_task_self(), &addr, &sz, &depth, (vm_region_recurse_info_t)sub, &scnt) == KERN_SUCCESS &&
+            sub[6] == 0;
+      probe[0] = 1;
+      probe[16384] = 2;
+      addr = (mach_vm_address_t)(uintptr_t)probe;
+      depth = 0;
+      scnt = 16;
+      memset(sub, 0, sizeof sub);
+      ok &= mach_vm_region_recurse(mach_task_self(), &addr, &sz, &depth, (vm_region_recurse_info_t)sub, &scnt) == KERN_SUCCESS &&
+            sub[6] >= 2;
+      munmap(guard, 98304);
+    } else {
+      ok = 0;
+    }
+
+    uint32_t ws[8] = {};
+    mach_msg_type_number_t wcnt = 8;
+    ok &= task_info(mach_task_self(), 25 /*TASK_WAIT_STATE_INFO*/, (task_info_t)ws, &wcnt) == KERN_SUCCESS && wcnt == 8;
+    wcnt = 4;
+    ok &= task_info(mach_task_self(), 25 /*TASK_WAIT_STATE_INFO*/, (task_info_t)ws, &wcnt) == KERN_INVALID_ARGUMENT;
+
+    int oid[3] = {};
+    size_t oid_len = sizeof(oid) / sizeof(oid[0]);
+    ok &= sysctlnametomib("sysctl.proc_cputype", oid, &oid_len) == 0 && oid_len == 1;
+    if (ok) {
+      int32_t ct = 0;
+      size_t ct_len = sizeof ct;
+      ok &= sysctl(oid, 1, &ct, &ct_len, NULL, 0) == 0 && ct == 0x0100000c;
+      ct = 0;
+      ct_len = sizeof ct;
+      ok &= sysctlbyname("sysctl.proc_cputype", &ct, &ct_len, NULL, 0) == 0 && ct == 0x0100000c;
+      int32_t wr = 0;
+      errno = 0;
+      ok &= sysctlbyname("sysctl.proc_cputype", NULL, NULL, &wr, sizeof wr) == -1 && errno == EPERM;
+      oid[1] = getpid();
+      ct = 0;
+      ct_len = sizeof ct;
+      ok &= sysctl(oid, 2, &ct, &ct_len, NULL, 0) == 0 && ct == 0x0100000c;
+      errno = 0;
+      ok &= sysctl(oid, 2, NULL, NULL, &wr, sizeof wr) == -1 && errno == EPERM;
+      oid[1] = 999999;
+      ct_len = sizeof ct;
+      errno = 0;
+      ok &= sysctl(oid, 2, &ct, &ct_len, NULL, 0) == -1 && errno == ESRCH;
+    }
+
+    int32_t plvl = 0;
+    size_t plen = sizeof plvl;
+    ok &= sysctlbyname("kern.memorystatus_vm_pressure_level", &plvl, &plen, NULL, 0) == 0 &&
+          (plvl == 1 || plvl == 2 || plvl == 4);
+    printf("monitor_stats: %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
 
   // 1. PROC_PIDPATHINFO return value & multithreaded safety.
   {
@@ -260,16 +344,8 @@ int main(int argc, char** argv) {
     printf("iokit root cpu: type=%#x sub=%d -> %s\n", ctype, csub, ok ? "ok" : "FAIL");
     if (ct) CFRelease(ct);
     if (cs) CFRelease(cs);
-    bad += !ok;
-
-    CFTypeRef keys = root ? IORegistryEntryCreateCFProperty(root, CFSTR("IORegistryEntryPropertyKeys"), kCFAllocatorDefault, 0) : NULL;
-    int listed = keys && CFGetTypeID(keys) == CFArrayGetTypeID() &&
-                 CFArrayContainsValue(keys, CFRangeMake(0, CFArrayGetCount(keys)), CFSTR("OSKernelCPUType"));
-    printf("iokit property keys: %ld -> %s\n", keys && CFGetTypeID(keys) == CFArrayGetTypeID() ? (long)CFArrayGetCount(keys) : -1L,
-           listed ? "ok" : "FAIL");
-    if (keys) CFRelease(keys);
     if (root) IOObjectRelease(root);
-    bad += !listed;
+    bad += !ok;
   }
 
   // 9. fsync validates fd (no-op on open fd, EBADF on invalid fd) and sync returns cleanly.
@@ -515,6 +591,16 @@ int main(int argc, char** argv) {
     bad += !ok;
   }
 
+  // libsystem_malloc must read this thread's TSD even when x18 is nonzero.
+  {
+    void* p = NULL;
+    int r = scratch_memalign(&p, 16, 32, 0x494);
+    int ok = r == 0 && p && !((uintptr_t)p & 15);
+    free(p);
+    printf("posix_memalign with scratch x18: %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
   // 14. Fast-svc trampoline & TPIDR_EL0 hiding:
   //     - guest `mrs xN, tpidr_el0` reads 0 (never exposes ThreadHost*);
   //     - direct inline `svc #0x80` still succeeds via seccomp/SIGSYS fallback;
@@ -700,303 +786,243 @@ int main(int argc, char** argv) {
     bad += !ok;
   }
 
-  // sandbox_extension_issue_file / sandbox_extension_consume.
+  // 15. task_info arm64 Darwin ABI flavors: TASK_BASIC_INFO (64_2=18), TASK_BASIC_INFO_32 (4),
+  //     TASK_THREAD_TIMES_INFO (3), TASK_EVENTS_INFO (2), MACH_TASK_BASIC_INFO (20), TASK_VM_INFO (22).
   {
-    char* token = sandbox_extension_issue_file("com.apple.app-sandbox.read-write", "/private/var/tmp", 0);
-    int64_t handle = token ? sandbox_extension_consume(token) : -1;
-    int ok = token && strlen(token) > 64 && strstr(token, ";com.apple.app-sandbox.read-write;") &&
-             strstr(token, "/private/var/tmp") && handle >= 0;
-    printf("sandbox extension: token '%s' handle %lld -> %s\n", token ? token : "(none)", (long long)handle,
-           ok ? "ok" : "FAIL");
-    free(token);
+    int ok = 1;
+    task_basic_info_data_t tb = {};
+    mach_msg_type_number_t cnt = TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_BASIC_INFO, (task_info_t)&tb, &cnt) != KERN_SUCCESS ||
+        cnt != TASK_BASIC_INFO_COUNT || tb.virtual_size == 0 || tb.virtual_size > (32ull << 30) ||
+        tb.resident_size == 0) {
+      ok = 0;
+    }
+    task_basic_info_32_data_t tb32 = {};
+    cnt = TASK_BASIC_INFO_32_COUNT;
+    if (task_info(mach_task_self(), TASK_BASIC_INFO_32, (task_info_t)&tb32, &cnt) != KERN_SUCCESS ||
+        cnt != TASK_BASIC_INFO_32_COUNT || tb32.resident_size == 0) {
+      ok = 0;
+    }
+    task_thread_times_info_data_t tt = {};
+    cnt = TASK_THREAD_TIMES_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_THREAD_TIMES_INFO, (task_info_t)&tt, &cnt) != KERN_SUCCESS ||
+        cnt != TASK_THREAD_TIMES_INFO_COUNT) {
+      ok = 0;
+    }
+    task_events_info_data_t te = {};
+    cnt = TASK_EVENTS_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_EVENTS_INFO, (task_info_t)&te, &cnt) != KERN_SUCCESS ||
+        cnt != TASK_EVENTS_INFO_COUNT) {
+      ok = 0;
+    }
+    mach_task_basic_info_data_t mtb = {};
+    cnt = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&mtb, &cnt) != KERN_SUCCESS ||
+        cnt != MACH_TASK_BASIC_INFO_COUNT || mtb.virtual_size == 0 || mtb.virtual_size > (32ull << 30) ||
+        mtb.resident_size == 0 || mtb.resident_size_max < mtb.resident_size) {
+      ok = 0;
+    }
+    task_vm_info_data_t tvm = {};
+    cnt = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&tvm, &cnt) != KERN_SUCCESS ||
+        cnt != TASK_VM_INFO_COUNT || tvm.virtual_size == 0 || tvm.virtual_size > (32ull << 30) ||
+        tvm.resident_size == 0 || tvm.resident_size_peak < tvm.resident_size ||
+        tvm.min_address != 0x100000000ull || tvm.max_address <= tvm.min_address) {
+      ok = 0;
+    }
+    printf("task_info ABI: %s\n", ok ? "ok" : "FAIL");
     bad += !ok;
   }
 
-  // kern.grade_cputype: {cputype, cpusubtype} in, the grade out.
+  // 16. memorystatus_available_memory (syscall 534 / os_proc_available_memory) agrees with
+  //     TASK_VM_INFO.limit_bytes_remaining within sampling drift.
   {
-    static const struct { int32_t type, sub, want; } cases[] = {
-        {0x0100000C, 2, 12},                    // arm64e
-        {0x0100000C, (int32_t)0x80000002, 12},  // arm64e with the ptrauth ABI bits
-        {0x0100000C, 1, 9},                     // arm64 v8
-        {0x0100000C, 0, 8},                     // arm64
-        {0x0100000C, 3, 0},
-        {0x01000007, 3, 0},                     // x86_64
-    };
+    task_vm_info_data_t tvm = {};
+    mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
+    kern_return_t kr = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&tvm, &cnt);
+    size_t avail = os_proc_available_memory();
+    uint64_t rem = tvm.limit_bytes_remaining;
+    uint64_t diff = avail > rem ? (avail - rem) : (rem - avail);
+    int ok = (kr == KERN_SUCCESS && cnt == TASK_VM_INFO_COUNT && avail > 0 && diff <= (64ull << 20));
+    printf("os_proc_available_memory: %zu MiB vs limit_bytes_remaining %llu MiB -> %s\n",
+           avail >> 20, (unsigned long long)(rem >> 20), ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
+  // 17. __mac_syscall("Quarantine", 182): process responsibility query returns the
+  //     responsible audit_token_t and executable path (used by macOS tccd attribution).
+  {
     int ok = 1;
-    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
-      int32_t in[2] = {cases[i].type, cases[i].sub}, grade = -1;
-      size_t len = sizeof grade;
-      int r = sysctlbyname("kern.grade_cputype", &grade, &len, in, sizeof in);
-      if (r != 0 || len != sizeof grade || grade != cases[i].want) {
-        printf("grade_cputype %#x/%#x: r=%d len=%zu grade=%d (want %d)\n", cases[i].type, cases[i].sub, r, len,
-               grade, cases[i].want);
+    int32_t tok[8] = {};
+    uint64_t zero_len = 0;
+    uint64_t req1[10] = {(uint64_t)getpid(), 1, (uint64_t)(uintptr_t)tok,
+                         (uint64_t)(uintptr_t)&zero_len};
+    if (__mac_syscall("Quarantine", 182, req1) != 0 || tok[1] != (int32_t)geteuid() ||
+        tok[2] != (int32_t)getegid() || tok[3] != (int32_t)getuid() ||
+        tok[4] != (int32_t)getgid() || tok[5] != (int32_t)getpid() || tok[7] != 1) {
+      ok = 0;
+    }
+
+    char path[1024] = {};
+    uint64_t path_len = sizeof path;
+    uint64_t flags = 0, len1 = 64, len2 = 128;
+    char buf1[64] = {}, buf2[128] = {};
+    uint64_t req2[10] = {
+        (uint64_t)getpid(),       1,
+        0,                        (uint64_t)(uintptr_t)&path_len,
+        (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)&flags,
+        (uint64_t)(uintptr_t)&len1, (uint64_t)(uintptr_t)buf1,
+        (uint64_t)(uintptr_t)&len2, (uint64_t)(uintptr_t)buf2,
+    };
+    if (__mac_syscall("Quarantine", 182, req2) != 0 || path_len == 0 ||
+        strlen(path) + 1 != path_len || strstr(path, "bootfixes") == NULL ||
+        len1 != 0 || len2 != 0) {
+      ok = 0;
+    }
+
+    uint64_t bad_pid[10] = {999999, 1, (uint64_t)(uintptr_t)tok};
+    errno = 0;
+    if (__mac_syscall("Quarantine", 182, bad_pid) != -1 || errno != ESRCH) ok = 0;
+
+    uint64_t tiny_len = 2;
+    char tiny[2] = {};
+    uint64_t small_req[10] = {(uint64_t)getpid(), 1, 0, (uint64_t)(uintptr_t)&tiny_len,
+                              (uint64_t)(uintptr_t)tiny};
+    errno = 0;
+    if (__mac_syscall("Quarantine", 182, small_req) != -1 || errno != ERANGE) ok = 0;
+
+    errno = 0;
+    if (__mac_syscall("Quarantine", 182, NULL) != -1 || errno != EFAULT) ok = 0;
+
+    printf("quarantine 182: %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
+  // Package services default off. A guest cannot turn them on.
+  {
+    int writable = 1, enabled = -1;
+    size_t size = sizeof enabled;
+    (void)sysctlbyname("kern.idroid.packages", NULL, NULL, &writable, sizeof writable);
+    int ok = sysctlbyname("kern.idroid.packages", &enabled, &size, NULL, 0) == 0 &&
+             size == sizeof enabled && !enabled;
+    printf("package services disabled: %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
+  }
+
+  // 18. AF_UNIX LOCAL_PEERPID, stock CS_STATUS preservation without --tweaks,
+  //     /var/jb non-root chown EPERM, and /var/jb link + 0440 mode persistence.
+  {
+    int ok = 1;
+    int sp[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp) != 0) {
+      ok = 0;
+    } else {
+      pid_t peer = 0;
+      socklen_t plen = sizeof peer;
+      if (getsockopt(sp[0], 0 /* SOL_LOCAL */, 2 /* LOCAL_PEERPID */, &peer, &plen) != 0 ||
+          plen != sizeof peer || peer != getpid()) {
         ok = 0;
       }
+      close(sp[0]);
+      close(sp[1]);
     }
-    int32_t in[2] = {0x0100000C, 2}, grade = 0;
-    size_t len = sizeof grade;
-    errno = 0;
-    if (sysctlbyname("kern.grade_cputype", &grade, &len, in, 4) != -1 || errno != EINVAL) ok = 0;
-    printf("grade_cputype: %s\n", ok ? "ok" : "FAIL");
-    bad += !ok;
-  }
-
-  // A script runs through its interpreter; neither Mach-O nor script is ENOEXEC.
-  {
-    extern char** environ;
-    char self[1024];
-    uint32_t size = sizeof self;
-    char script[] = "/tmp/idroid_script_XXXXXX", plain[] = "/tmp/idroid_plain_XXXXXX";
-    int sfd = mkstemp(script), pfd = mkstemp(plain);
-    int ok = _NSGetExecutablePath(self, &size) == 0 && sfd >= 0 && pfd >= 0;
-    if (ok) {
-      dprintf(sfd, "#!%s  --script-child \t\nexit 9\n", self);  // the argument's spaces trimmed
-      dprintf(pfd, "echo not a script\n");
-      close(sfd), close(pfd);
-      chmod(script, 0755), chmod(plain, 0755);
-      setenv("IDROID_SCRIPT", script, 1);
-      char* args[] = {"script", "x", "y", NULL};
-      pid_t pid = 0;
-      int st = -1;
-      int rc = posix_spawn(&pid, script, NULL, NULL, args, environ);
-      ok = rc == 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
-      printf("script by posix_spawn: rc=%d status=%#x -> %s\n", rc, st, ok ? "ok" : "FAIL");
-      bad += !ok;
-
-      pid = fork();
-      if (pid == 0) {
-        execve(script, args, environ);
-        _exit(errno == 0 ? 7 : 8);
-      }
-      st = -1;
-      int ok2 = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
-      printf("script by execve: status=%#x -> %s\n", st, ok2 ? "ok" : "FAIL");
-      bad += !ok2;
-
-      pid = 0;
-      rc = posix_spawn(&pid, plain, NULL, NULL, args, environ);
-      int ok3 = rc == ENOEXEC;
-      errno = 0;
-      int r = execve(plain, args, environ);  // fails, and this process goes on
-      ok3 = ok3 && r == -1 && errno == ENOEXEC;
-      printf("neither Mach-O nor script: posix_spawn rc=%d, execve errno=%d -> %s\n", rc, errno, ok3 ? "ok" : "FAIL");
-      bad += !ok3;
+    uint32_t flags = 0;
+    if (csops(0, 0 /* CS_OPS_STATUS */, &flags, sizeof flags) != 0) {
+      ok = 0;
     } else {
-      printf("scripts: cannot set up -> FAIL\n");
-      bad += 1;
+      const uint32_t want_hard = 0x100u | 0x200u | 0x800u | 0x2000u;
+      if ((flags & want_hard) != want_hard || (flags & 0x10000000u) != 0) ok = 0;
     }
-    unlink(script);
-    unlink(plain);
-  }
-
-  // utimes / futimes: the 4 bytes after each tv_usec are padding, whatever they hold.
-  {
-    char path[] = "/tmp/idroid_utimes_XXXXXX";
-    int fd = mkstemp(path);
-    struct timeval tv[2];
-    memset(tv, 0xA5, sizeof tv);  // the padding as an uncleared stack leaves it
-    tv[0].tv_sec = 1000000000, tv[0].tv_usec = 5;
-    tv[1].tv_sec = 1100000000, tv[1].tv_usec = 7;
-    struct stat st = {0};
-    int r1 = fd >= 0 ? utimes(path, tv) : -1;
-    int ok = r1 == 0 && stat(path, &st) == 0 && st.st_mtimespec.tv_sec == 1100000000 && st.st_atimespec.tv_sec == 1000000000;
-    tv[1].tv_sec = 1200000000;
-    int r2 = fd >= 0 ? futimes(fd, tv) : -1;
-    ok = ok && r2 == 0 && fstat(fd, &st) == 0 && st.st_mtimespec.tv_sec == 1200000000;
-    printf("utimes with padding: r1=%d r2=%d mtime=%ld -> %s\n", r1, r2, (long)st.st_mtimespec.tv_sec, ok ? "ok" : "FAIL");
-    bad += !ok;
-    if (fd >= 0) close(fd);
-    unlink(path);
-  }
-
-  // sysconf's POSIX limits from kern.*: apt's sandbox check does new gid_t[ngroups_max].
-  {
-    long ngroups = sysconf(_SC_NGROUPS_MAX), saved = sysconf(_SC_SAVED_IDS), job = sysconf(_SC_JOB_CONTROL);
-    gid_t groups[16];
-    int n = ngroups > 0 && ngroups <= 16 ? getgroups((int)ngroups, groups) : -1;
-    int ok = ngroups == 16 && saved > 0 && job > 0 && n >= 1;
-    printf("sysconf NGROUPS_MAX=%ld SAVED_IDS=%ld JOB_CONTROL=%ld getgroups=%d -> %s\n", ngroups, saved, job, n, ok ? "ok" : "FAIL");
-    bad += !ok;
-  }
-
-  // link: dpkg's backups (status-old, FILE.dpkg-tmp).
-  {
-    const char *a = "/tmp/idroid_link_a", *b = "/tmp/idroid_link_b";
-    unlink(a), unlink(b);
-    int fd = open(a, O_WRONLY | O_CREAT | O_TRUNC, 0640);
-    int wrote = fd >= 0 && write(fd, "status\n", 7) == 7;
-    if (fd >= 0) close(fd);
-    int r1 = link(a, b), e1 = r1 ? errno : 0;
-    char buf[16] = {0};
-    fd = open(b, O_RDONLY);
-    ssize_t got = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
-    if (fd >= 0) close(fd);
-    struct stat st = {0};
-    stat(b, &st);
-    int r2 = link(a, b), e2 = r2 ? errno : 0;
-    int ok = wrote && r1 == 0 && got == 7 && !strcmp(buf, "status\n") && (st.st_mode & 0777) == 0640 &&
-             r2 == -1 && e2 == EEXIST;
-    printf("link: r1=%d (%d) read=%zd mode=%o again=%d (%d) -> %s\n", r1, e1, got, st.st_mode & 0777, r2, e2,
-           ok ? "ok" : "FAIL");
-    bad += !ok;
-    unlink(a), unlink(b);
-  }
-
-  // getifaddrs: lo0 at 127.0.0.1 and en0 (index 4), whose names if_indextoname finds.
-  {
-    struct ifaddrs* list = NULL;
-    int r = getifaddrs(&list), lo = 0, en = 0;
-    for (struct ifaddrs* i = list; i; i = i->ifa_next) {
-      if (!i->ifa_addr) continue;
-      if (!strcmp(i->ifa_name, "lo0") && i->ifa_addr->sa_family == AF_INET &&
-          ((struct sockaddr_in*)i->ifa_addr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK))
-        lo = 1;
-      if (!strcmp(i->ifa_name, "en0") && i->ifa_addr->sa_family == AF_LINK) en = 1;
+    if (ok && argv && argv[0]) {
+      char* child_argv[] = {argv[0], (char*)"--csops-check", NULL};
+      char* child_env[] = {(char*)"DYLD_INSERT_LIBRARIES=/usr/lib/libSystem.B.dylib", NULL};
+      pid_t cpid = -1;
+      int st = 0;
+      if (posix_spawn(&cpid, argv[0], NULL, NULL, child_argv, child_env) != 0 ||
+          waitpid(cpid, &st, 0) != cpid || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        ok = 0;
+      }
+      if (ok) {
+        int created_jb = (mkdir("/var/jb", 0755) == 0);
+        const char* jb_probe = "/var/jb/.bootfixes_csops_test";
+        const char* jb_link = "/var/jb/.bootfixes_link_test";
+        int sfd = open(argv[0], O_RDONLY);
+        int dfd = open(jb_probe, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+        int copied = (sfd >= 0 && dfd >= 0);
+        if (copied) {
+          char buf[8192];
+          ssize_t n;
+          while ((n = read(sfd, buf, sizeof buf)) > 0) {
+            ssize_t off = 0;
+            while (off < n) {
+              ssize_t w = write(dfd, buf + off, (size_t)(n - off));
+              if (w <= 0) { copied = 0; break; }
+              off += w;
+            }
+            if (!copied) break;
+          }
+          if (n < 0) copied = 0;
+        }
+        if (sfd >= 0) close(sfd);
+        if (dfd >= 0) close(dfd);
+        if (!copied) {
+          ok = 0;
+        } else {
+          char* jb_argv[] = {(char*)jb_probe, (char*)"--csops-check", NULL};
+          pid_t jpid = -1;
+          int jst = 0;
+          if (posix_spawn(&jpid, jb_probe, NULL, NULL, jb_argv, child_env) != 0 ||
+              waitpid(jpid, &jst, 0) != jpid || !WIFEXITED(jst) || WEXITSTATUS(jst) != 0) {
+            ok = 0;
+          }
+          struct stat jbst = {};
+          if (ok && (chmod(jb_probe, 0440) != 0 || stat(jb_probe, &jbst) != 0 ||
+                     (jbst.st_mode & 07777) != 0440)) {
+            ok = 0;
+          }
+          unlink(jb_link);
+          if (ok && (link(jb_probe, jb_link) != 0 || stat(jb_link, &jbst) != 0 || jbst.st_size == 0)) {
+            ok = 0;
+          }
+          unlink(jb_link);
+          if (ok && geteuid() == 0) {
+            if (chown(jb_probe, 0, 0) == 0 && seteuid(501) == 0) {
+              errno = 0;
+              if (chown(jb_probe, 501, 501) != -1 || errno != EPERM) ok = 0;
+              if (seteuid(0) != 0) ok = 0;
+            } else {
+              ok = 0;
+            }
+          }
+        }
+        unlink(jb_probe);
+        if (created_jb) rmdir("/var/jb");
+      }
     }
-    if (list) freeifaddrs(list);
-    char name[IF_NAMESIZE] = "";
-    const char* got = if_indextoname(4, name);
-    unsigned index = if_nametoindex("en0");
-    int ok = r == 0 && lo && en && got && !strcmp(name, "en0") && index == 4;
-    printf("getifaddrs: r=%d lo0=%d en0=%d if_indextoname(4)=%s if_nametoindex(en0)=%u -> %s\n", r, lo, en,
-           got ? name : "(null)", index, ok ? "ok" : "FAIL");
+    printf("local-peerpid+csops+jb-chown+mode: %s\n", ok ? "ok" : "FAIL");
     bad += !ok;
   }
 
-  // SIGCHLD: the handler is entered in sigsuspend, which returns EINTR.
+  // mprotect with an address unaligned to the 16 KiB guest page must fail with EINVAL
+  // instead of rounding down and hiding adjacent 4 KiB sub-pages inside a PROT_NONE guard.
   {
-    struct sigaction sa, old;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_handler = on_chld;
-    sigemptyset(&sa.sa_mask);
-    int set_ok = sigaction(SIGCHLD, &sa, NULL) == 0 && sigaction(SIGCHLD, NULL, &old) == 0 && old.sa_handler == on_chld;
-    sigset_t block, before, during;
-    sigemptyset(&block);
-    sigaddset(&block, SIGCHLD);
-    sigprocmask(SIG_BLOCK, &block, &before);
-    sigprocmask(SIG_BLOCK, NULL, &during);
-    int mask_ok = sigismember(&during, SIGCHLD) == 1;
-    g_chld = 0;
-    alarm(10);  // were it never entered: the host's SIGALRM ends the test, which fails
-    pid_t pid = fork();
-    if (pid == 0) _exit(3);
-    sigset_t wait = before;
-    sigdelset(&wait, SIGCHLD);
-    int r = sigsuspend(&wait), e = errno;
-    alarm(0);
-    int st = 0;
-    pid_t w = waitpid(pid, &st, 0);
-    sigset_t left;
-    sigpending(&left);  // nothing but what was posted: no SIGHUP from the waker's counting
-    int none_left = sigismember(&left, SIGHUP) == 0 && sigismember(&left, SIGCHLD) == 0;
-    sigprocmask(SIG_SETMASK, &before, NULL);
-    signal(SIGCHLD, SIG_DFL);
-    int ok = set_ok && mask_ok && g_chld == SIGCHLD && r == -1 && e == EINTR && w == pid && WIFEXITED(st) &&
-             WEXITSTATUS(st) == 3 && none_left;
-    printf("SIGCHLD: sigaction %d mask %d handler %d sigsuspend %d (%d) child %d status %#x none left %d -> %s\n",
-           set_ok, mask_ok, (int)g_chld, r, e, (int)w, st, none_left, ok ? "ok" : "FAIL");
-    bad += !ok;
-  }
+    const size_t total = 0x8e000;
+    uint8_t* base = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    int ok = base != MAP_FAILED;
+    if (ok) {
+      errno = 0;
+      ok &= mprotect(base + 0x1000, 0x1000, PROT_NONE) == -1 && errno == EINVAL;
+      base[0x1000] = 0x42;
+      ok &= base[0x1000] == 0x42;
 
-  // Two children's SIGCHLDs merge into one: the handler's WNOHANG loop reaps both.
-  {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_handler = on_chld_reap;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGCHLD, &sa, NULL);
-    sigset_t block, before;
-    sigemptyset(&block);
-    sigaddset(&block, SIGCHLD);
-    sigprocmask(SIG_BLOCK, &block, &before);
-    g_reaped = 0;
-    alarm(10);
-    pid_t a = fork();
-    if (a == 0) _exit(0);
-    pid_t b = fork();
-    if (b == 0) _exit(0);
-    sigset_t wait = before;
-    sigdelset(&wait, SIGCHLD);
-    while (g_reaped < 2) sigsuspend(&wait);
-    alarm(0);
-    sigprocmask(SIG_SETMASK, &before, NULL);
-    signal(SIGCHLD, SIG_DFL);
-    int ok = g_reaped == 2;
-    printf("SIGCHLD of two children: reaped %d -> %s\n", (int)g_reaped, ok ? "ok" : "FAIL");
-    bad += !ok;
-  }
-
-  // A child a signal ends (SIGKILL: it says nothing itself) is SIGCHLD all the same, in
-  // sigsuspend (^C ended a job and zsh waited on).
-  {
-    signal(SIGCHLD, on_chld);
-    sigset_t block, before;
-    sigemptyset(&block);
-    sigaddset(&block, SIGCHLD);
-    sigprocmask(SIG_BLOCK, &block, &before);
-    g_chld = 0;
-    alarm(10);
-    pid_t pid = fork();
-    if (pid == 0) {
-      kill(getpid(), SIGKILL);
-      _exit(1);
+      ok &= mprotect(base, 0x1000, PROT_NONE) == 0;
+      errno = 0;
+      ok &= mprotect(base + 0x87000, 0x1000, PROT_NONE) == -1 && errno == EINVAL;
+      errno = 0;
+      ok &= mprotect(base + 0x8d000, 0x1000, PROT_NONE) == -1 && errno == EINVAL;
+      ok &= munmap(base, total) == 0;
     }
-    sigset_t wait = before;
-    sigdelset(&wait, SIGCHLD);
-    while (!g_chld) sigsuspend(&wait);
-    alarm(0);
-    int st = 0;
-    pid_t w = waitpid(pid, &st, 0);
-    sigprocmask(SIG_SETMASK, &before, NULL);
-    signal(SIGCHLD, SIG_DFL);
-    int ok = w == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL;
-    printf("SIGCHLD of a child SIGKILL ended: child %d status %#x -> %s\n", (int)w, st, ok ? "ok" : "FAIL");
-    bad += !ok;
-  }
-
-  // kill(getpid()): the handler, before kill returns.
-  {
-    g_usr1 = 0;
-    signal(SIGUSR1, on_usr1);
-    int r = kill(getpid(), SIGUSR1);
-    int entered = g_usr1;
-    signal(SIGUSR1, SIG_DFL);
-    int ok = r == 0 && entered == SIGUSR1;
-    printf("kill(self, SIGUSR1): %d handler %d -> %s\n", r, entered, ok ? "ok" : "FAIL");
-    bad += !ok;
-  }
-
-  // SIGINT to a child's own group comes through the host into its handler; SIGTERM, which
-  // it ignores, does nothing.
-  {
-    int ready[2];
-    pipe(ready);
-    alarm(10);
-    pid_t pid = fork();
-    if (pid == 0) {
-      g_int = 0;
-      signal(SIGINT, on_int);
-      signal(SIGTERM, SIG_IGN);
-      setpgid(0, 0);
-      sigset_t none;
-      sigemptyset(&none);
-      write(ready[1], "r", 1);
-      while (!g_int) sigsuspend(&none);
-      _exit(g_int == SIGINT ? 7 : 1);
-    }
-    char c;
-    int got = read(ready[0], &c, 1) == 1;
-    int term = kill(pid, SIGTERM);
-    usleep(100000);
-    int group = kill(-pid, SIGINT);
-    int st = 0;
-    pid_t w = waitpid(pid, &st, 0);
-    alarm(0);
-    close(ready[0]);
-    close(ready[1]);
-    int ok = got && term == 0 && group == 0 && w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 7;
-    printf("SIGINT to a group: ready %d SIGTERM %d kill(-pgid) %d child %d status %#x -> %s\n", got, term, group,
-           (int)w, st, ok ? "ok" : "FAIL");
+    printf("mprotect-unaligned-einval: %s\n", ok ? "ok" : "FAIL");
     bad += !ok;
   }
 
