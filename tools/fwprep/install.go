@@ -70,15 +70,15 @@ const giosDevice = "iPad13,18"
 // seed of June 2025). Device.java lists the same IPSW members.
 var firmwares = map[string][]firmwareSet{
 	phoneDevice: {
-		{"", ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, appCryptexImage, appCryptexSize, deviceTree, deviceTreeSize, false},
+		{phoneBuild, ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, appCryptexImage, appCryptexSize, deviceTree, deviceTreeSize, false},
 		{build: "23A5260n", ipswSize: 9779458836, systemImage: "044-45174-078.dmg.aea", systemSize: 7381975040,
 			cryptexImage: "044-45461-079.dmg.aea", cryptexSize: 1845493760, deviceTree: deviceTree, deviceTreeSize: 51139},
 	},
-	"Watch7,1": {{"", 5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, false}},
+	"Watch7,1": {{"24S118", 5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, false}},
 	// MacBook Air (M1): macOS 27.2.1 (26B131).
-	macDevice: {{"", 25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, false}},
+	macDevice: {{"26B131", 25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, false}},
 	// iPad mini (6th generation), Wi-Fi: iPadOS 27.2.1 (24B156), laid out as the phone's.
-	"iPad14,1": {{"", 11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, appCryptexImage, appCryptexSize, "DeviceTree.j310ap.im4p", 40079, false}},
+	"iPad14,1": {{"24B156", 11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, appCryptexImage, appCryptexSize, "DeviceTree.j310ap.im4p", 40079, false}},
 	giosDevice: {{build: "21G101", ipswSize: 7640754121, systemImage: "090-92854-098.dmg", systemSize: 5782624807,
 		cryptexImage: "090-92647-102.dmg", cryptexSize: 3542089728, deviceTree: "DeviceTree.j271ap.im4p",
 		deviceTreeSize: 37947, cryptexDeflated: true}},
