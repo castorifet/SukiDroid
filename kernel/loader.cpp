@@ -1062,15 +1062,8 @@ static void find_dyld_info(const uint8_t* seg, uint32_t cmdsize, uint64_t mapped
 }
 
 int grade_arm64(uint32_t cputype, uint32_t cpusubtype) {
-  if (cputype != 0x0100000C) return 0;  // CPU_TYPE_ARM64
-  switch (cpusubtype & 0x00FFFFFF) {    // without CPU_SUBTYPE_MASK (the ptrauth ABI bits)
-    case 2:                             // CPU_SUBTYPE_ARM64E
-      if (!(cpusubtype & 0x80000000)) return 0;          // CPU_SUBTYPE_PTRAUTH_ABI: unversioned
-      return ((cpusubtype >> 24) & 0xF) == 0 ? 12 : 11;  // the current ABI version, or later
-    case 1: return 9;                   // CPU_SUBTYPE_ARM64_V8
-    case 0: return 8;                   // CPU_SUBTYPE_ARM64_ALL
-  }
-  return 0;
+  // The signature's reader picks the same slice (codesign_parse.h).
+  return trap::codesign_parse::grade_arm64_slice(cputype, cpusubtype);
 }
 
 // Reuse a complete thin-image probe; fat slices retain their own header read.

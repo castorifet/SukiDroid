@@ -180,6 +180,33 @@ int main() {
     cp::free_parsed_sig(&sig);
   }
 
+  // 2b. Fat Mach-O whose arm64e is unversioned ("arm64e.old"): XNU runs its arm64 slice,
+  // which the loader maps (grade_arm64), so the signature is that slice's.
+  {
+    auto cd = build_codedir(0x20400, 2, "com.example.old", true, "OLDTEAM99", true);
+    auto sb = build_superblob({{0, cd}});
+    auto slice = build_thin_macho(sb);
+    const size_t slice1_off = 0x2000;
+    const size_t slice2_off = 0x2000 + ((slice.size() + 0xfff) & ~size_t{0xfff});
+    std::vector<uint8_t> fat(slice2_off + slice.size(), 0);
+    put_be32(fat, 0, 0xCAFEBABE);
+    put_be32(fat, 4, 2);
+    put_be32(fat, 8 + 0, 0x0100000C);  // arm64 (subtype 0)
+    put_be32(fat, 8 + 4, 0);
+    put_be32(fat, 8 + 8, static_cast<uint32_t>(slice1_off));
+    put_be32(fat, 28 + 0, 0x0100000C);  // arm64e without the ptrauth ABI bit
+    put_be32(fat, 28 + 4, 2);
+    put_be32(fat, 28 + 8, static_cast<uint32_t>(slice2_off));
+    memcpy(fat.data() + slice1_off, slice.data(), slice.size());
+    int fd = make_memfd(fat);
+    cp::ParsedSig sig{};
+    check(fd >= 0 && cp::parse_macho_signature(fd, &sig), "fat Mach-O with arm64e.old parses");
+    if (fd >= 0) close(fd);
+    check(sig.slice_offset == slice1_off && strcmp(sig.ident, "com.example.old") == 0,
+          "fat Mach-O with arm64e.old selected arm64 slice");
+    cp::free_parsed_sig(&sig);
+  }
+
   // 3. SuperBlob huge count + wraparound offsets/lengths do not crash or read OOB.
   {
     std::vector<uint8_t> bad_slot1(8, 0);

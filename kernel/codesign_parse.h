@@ -274,6 +274,21 @@ inline bool parse_cdhash_at(int fd, uint64_t sig_file_offset, uint32_t sig_size,
   return has_cdhash;
 }
 
+// XNU's grade of an arm64 slice on this arm64e iPhone (loader::grade_arm64, which is this):
+// versioned arm64e of the current ABI, then of a later one, then arm64 v8, then arm64 all;
+// unversioned arm64e ("arm64e.old") not at all. 0: cannot run.
+inline int grade_arm64_slice(uint32_t cputype, uint32_t cpusubtype) {
+  if (cputype != 0x0100000C) return 0;  // CPU_TYPE_ARM64
+  switch (cpusubtype & 0x00FFFFFF) {    // without CPU_SUBTYPE_MASK (the ptrauth ABI bits)
+    case 2:                             // CPU_SUBTYPE_ARM64E
+      if (!(cpusubtype & 0x80000000)) return 0;          // CPU_SUBTYPE_PTRAUTH_ABI: unversioned
+      return ((cpusubtype >> 24) & 0xF) == 0 ? 12 : 11;  // the current ABI version, or later
+    case 1: return 9;                   // CPU_SUBTYPE_ARM64_V8
+    case 0: return 8;                   // CPU_SUBTYPE_ARM64_ALL
+  }
+  return 0;
+}
+
 // Reads the signature of a (thin or fat) arm64e Mach-O from `fd`.
 // When eager_cdhash is false, SHA-256 hashing of the CodeDirectory is deferred until
 // ensure_cdhash(s, fd) is called. When keep_superblob is false, the raw superblob is
@@ -284,16 +299,18 @@ inline bool parse_macho_signature(int fd, ParsedSig* s, bool eager_cdhash = true
   uint64_t base = 0;
   bool ok = false;
   if (!pread_all(fd, h, 32, 0)) return false;
-  if (be32(h) == 0xCAFEBABE) {  // fat: pick arm64
+  if (be32(h) == 0xCAFEBABE) {  // fat: the slice the loader runs (grade_arm64_slice)
     uint32_t n = be32(h + 4);
     bool found_arch = false;
+    int best = 0;
     for (uint32_t i = 0; i < n && i < 8; ++i) {
       uint8_t a[20];
       if (!pread_all(fd, a, 20, 8 + i * 20)) break;
-      if (be32(a) == 0x0100000C) {
+      const int g = grade_arm64_slice(be32(a), be32(a + 4));
+      if (g > best) {
         base = be32(a + 8);
         found_arch = true;
-        if ((be32(a + 4) & 0xff) == 2) break;
+        best = g;
       }
     }
     if (!found_arch || !pread_all(fd, h, 32, base)) return false;
