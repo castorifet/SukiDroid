@@ -566,7 +566,10 @@ func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *
 	}
 	// On the OLED phone the same interface is a virtual control, not a claim
 	// about the physical panel. Without it CoreBrightness ignores slider changes.
-	if node := find(tree, "backlight"); node != nil && (lcd(dt) || strings.HasPrefix(cstr(m), "iPhone")) {
+	// Not on GiOS: iOS 17's CoreBrightness takes the driver for its "new backlight
+	// architecture" and reads a calibration this one does not give (current-for-max-backlight),
+	// which ended backboardd at every start; its backlight works without the driver.
+	if node := find(tree, "backlight"); node != nil && giosScale == 0 && (lcd(dt) || strings.HasPrefix(cstr(m), "iPhone")) {
 		node.children = append(node.children, backlightService(node, id))
 	}
 	// The platform expert is named after the board and carries the device tree root's model
@@ -921,8 +924,8 @@ const macRegistryVersion = "mac-5\n"
 const padRegistryVersion = "pad-5\n"
 
 // GiOS's (an iPad (10th generation) answering as an iPhone, gestalt.go): 8 the iPad's fills
-// under GiOS's own.
-const giosRegistryVersion = "gios-8\n"
+// under GiOS's own, 9 without the backlight's driver.
+const giosRegistryVersion = "gios-9\n"
 
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {

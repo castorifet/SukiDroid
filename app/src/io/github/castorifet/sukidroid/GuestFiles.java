@@ -66,6 +66,9 @@ final class GuestFiles {
         if (device.phone()) MicLink.prepare(c, root.getParentFile());
         copyCached(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
+        // The location daemon links iOS 27's CoreLocation (_LocationEssentials), which GiOS's
+        // iOS 17 has not: it ended at every start there. Without it fwprep drops its job.
+        if (device == Device.GIOS) new File(root, "usr/libexec/idroid-location").delete();
         copyCached(c, "assets/gamepad/", new File(root, "System/Library/HIDPlugins/ServiceFilters"));
         appCryptex(c, root, device);
         // With the launch daemons of the bootstrap's packages where that setting is on: a

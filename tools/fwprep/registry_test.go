@@ -461,6 +461,14 @@ func TestBacklightControl(t *testing.T) {
 	if d := find(buildRegistry(tree("Watch6,1", false), false)); d != nil {
 		t.Error("watch: unexpected brightness control")
 	}
+	// GiOS (an iPad's LCD tree answering as an iPhone): iOS 17's CoreBrightness ended
+	// backboardd on the driver's calibration, so it has none.
+	giosScale = 3
+	gios := find(buildRegistry(tree("iPhone15,3", true), false))
+	giosScale = 0
+	if gios != nil {
+		t.Error("GiOS: unexpected backlight driver")
+	}
 	d := find(buildRegistry(tree("iPad14,1", true), false))
 	if d == nil {
 		t.Fatal("iPad: no backlight driver")
