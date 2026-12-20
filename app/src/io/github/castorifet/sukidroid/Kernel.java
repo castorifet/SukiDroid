@@ -183,9 +183,11 @@ final class Kernel {
                 && panelPrefs.getBoolean(SileoBootstrap.ENABLED + device.model, false);
         PhoneDisplay display = null, lighter = null;
         String macPanelSpec = null;
-        // GiOS's panel is the iPhone its MobileGestalt answers as (Gestalt), which fwprep gives
-        // its identity and registry: the phone's display settings are not for it.
-        boolean phoneDisplay = device.phone() && device != Device.GIOS;
+        // The phone's display settings size iOS 27's panel. GiOS's is the iPhone its
+        // MobileGestalt answers as (Gestalt), which fwprep gives its identity and registry; iOS
+        // 26.0 beta 1 keeps the iPhone 14's, as on a panel that is no iPhone's its status bar
+        // finds no provider for the screen and shows a red bar (rdar:45025538).
+        boolean phoneDisplay = device == Device.PHONE;
         if (phoneDisplay) {
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int quality = prefs.getInt(PhoneDisplay.SCALE, 3);
