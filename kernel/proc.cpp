@@ -1762,7 +1762,13 @@ void shed_under_pressure() {
   // on-demand ones whatever their number from 1.2 GB, and WebKit/daemons from 600 MB.
   const ShedLevels levels = shed_levels(total_kb);
   int early_appex = 0;
-  if (pct >= levels.ondemand_pct && pct < 35) {
+  // Not before iOS 27 (GiOS's iOS 17, the phone's iOS 26.0 beta 1): there chronod starts
+  // every widget's extension at a boot and starts again each one shed before it is done,
+  // so shedding the excess early never brings the count down and only keeps the cores busy
+  // starting them (some 100 extensions a minute on GiOS, without end). Their memory is
+  // shed when it runs low, as everywhere.
+  static const bool early_shedding = !identity::ios() || atoi(identity::get().os_version) >= 27;
+  if (early_shedding && pct >= levels.ondemand_pct && pct < 35) {
     shm::Hold h(g->lock);
     for (const auto& p : g->procs) {
       if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1) continue;
