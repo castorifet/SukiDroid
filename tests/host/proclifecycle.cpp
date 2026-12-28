@@ -108,6 +108,11 @@ extern "C" int __wrap_waitid(idtype_t type, id_t id, siginfo_t* si, int options)
 
 // These resource kinds are not used here. Fail if a teardown unexpectedly reaches one.
 
+// The phone's identity (iOS 27): poll_children sheds under memory pressure as there.
+namespace idroid::identity {
+bool ios() { return true; }
+const Identity& get() { static const Identity id; return id; }
+}
 namespace idroid::iosurface { void port_gone(uint32_t) { fatal("unexpected IOSurface"); } }
 namespace idroid::memobj { void port_gone(uint64_t) { fatal("unexpected memory entry"); } }
 namespace idroid::gpu { void event_port_gone(uint64_t) { fatal("unexpected GPU event"); } }
